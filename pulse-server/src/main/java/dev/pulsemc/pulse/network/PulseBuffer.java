@@ -349,11 +349,13 @@ public class PulseBuffer implements NetworkBuffer {
     }
 
     // Returns false if the packet was not queued; the caller then uses the normal send path.
-    public boolean pulse$fastQueue(final Packet<?> packet) {
+    public boolean pulse$fastQueue(final Packet<?> packet, final boolean aggregateMetrics) {
         if (!dev.pulsemc.pulse.ParallelWorlds.ownsConnection(listener) || !listener.connection.pulse$fastSend(packet)) { // Pulse - Parallel world ticking
             return false;
         }
-        Metrics.logicalCounter.incrementAndGet();
+        if (!aggregateMetrics) {
+            Metrics.logicalCounter.incrementAndGet();
+        }
         final int count = bufferedCount.incrementAndGet();
         if ((count & 31) == 0 && getPendingBytes() > (ConfigManager.maxBatchBytes - ConfigManager.safetyMargin)) {
             flush(FlushReason.LIMIT_BYTES);

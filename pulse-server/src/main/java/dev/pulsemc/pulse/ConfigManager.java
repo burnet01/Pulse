@@ -61,6 +61,7 @@ public class ConfigManager {
     public static int hubRefreshInterval = 20;
     public static boolean reuseOutboxBatches = true;
     public static boolean fastBroadcast = true;
+    public static boolean aggregateBroadcastMetrics = true;
 
     // Performance - Login
     public static boolean asyncPlayerDataPrefetch = true;
@@ -421,6 +422,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             fastBroadcast = new Setting<>(config, "performance.network.fast-entity-broadcast", true)
+                    .validateType(Boolean.class)
+                    .get();
+            aggregateBroadcastMetrics = new Setting<>(config, "performance.network.aggregate-broadcast-metrics", true)
                     .validateType(Boolean.class)
                     .get();
 
@@ -830,6 +834,8 @@ public class ConfigManager {
                 # Entity movement/rotation/metadata updates sent to every viewer skip the generic per-packet checks
                 # (classified once per broadcast) and go straight into each viewer's outbox. Same packets, same order.
                 fast-entity-broadcast: true
+                # Count fast sends once per broadcast rather than once per viewer.
+                aggregate-broadcast-metrics: true
             
               # Chunk sending.
               chunk-sending:

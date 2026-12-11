@@ -6,6 +6,17 @@ The goal is now **1000 players at 20 TPS, at about 10 to 15 MSPT**.
 - Every optimization is a feature patch with a config toggle.
 - Optimizations that keep vanilla behavior are on by default. Anything with a thread-safety or behavior risk is opt-in.
 
+### Current optimization pass
+
+The last valid uncapped crowd result is **12.74 MSPT at 500 players**. The uncapped 1,000-player attempts reached 1,000 online, but the server lost players during measurement. Those profiles can identify hot paths. Treat their MSPT as diagnostic only.
+
+- Patch 0066 reuses packet outbox lists after Netty finishes draining them. The toggle is `performance.network.reuse-outbox-batches`, enabled by default.
+- The fast entity broadcast path now includes swing and other animation packets. In the uncapped 1,000-player profile, swing handling accounted for 20% of sampled server-thread stacks and outbox array growth accounted for 11%.
+- Patch 0067 reuses Hub mode's distance selection array and adds `hub.refresh-interval-ticks`. The default is 20. Hub area membership is still checked every 20 ticks. The 60-tick trial applies only to the benchmark hub.
+- The next patch aggregates logical packet metrics once per broadcast. Its toggle is `performance.network.aggregate-broadcast-metrics`, enabled by default. The fallback send path retains its existing metrics and packet filters.
+- The steady-state harness waits for all bots to spawn before starting their movement and combat. It rejects a measured sample with an unexpected count. Disable Lag Shield on fixed-distance comparisons because it can lower simulation distance during a crowded join.
+- Packaging needed a larger Gradle heap on this laptop. The p58 and p59 jars built with `./gradlew "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m" createMojmapPaperclipJar`.
+
 ### Where we are
 
 All runs: laptop on AC power, simulation distance 6, 20 TPS. Results are in `bench/results.txt`; JFR profiles are in `bench/run/prof/<label>.jfr`.
@@ -35,7 +46,7 @@ All runs: laptop on AC power, simulation distance 6, 20 TPS. Results are in `ben
 
 | Patch | What it does | Config |
 |---|---|---|
-| 0043 Fast entity broadcast | serializes a packet once and writes it to many connections | `network` toggles |
+| 0043 Fast entity broadcast | classifies the packet once and queues it for each eligible connection | `network` toggles |
 | 0044 SOTW | /sotw with bossbar and opt-out (BeerSpigot-style) | `sotw.bossbar` |
 | 0045 TNT merging | identical primed TNT merges and explodes N times | `performance.entities.merge-tnt` |
 | 0046 Staggered pickup scans | | `performance.players.pickup-interval` |
