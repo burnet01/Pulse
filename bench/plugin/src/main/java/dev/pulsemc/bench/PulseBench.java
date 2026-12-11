@@ -82,6 +82,17 @@ public final class PulseBench extends JavaPlugin implements Listener {
                 }
                 sender.sendMessage("built " + bases + " bases");
             }
+            case "platform" -> {
+                // Flat 64x64 stone pad at spawn with 6 blocks of air above, so crowd bots can walk without terrain collisions.
+                Location sp = w.getSpawnLocation();
+                int y = sp.getBlockY() - 1, r = args.length > 1 ? Integer.parseInt(args[1]) : 32;
+                for (int x = -r; x < r; x++) for (int z = -r; z < r; z++) {
+                    w.getBlockAt(sp.getBlockX() + x, y, sp.getBlockZ() + z).setType(Material.STONE, false);
+                    for (int dy = 1; dy <= 6; dy++) w.getBlockAt(sp.getBlockX() + x, y + dy, sp.getBlockZ() + z).setType(Material.AIR, false);
+                }
+                w.setSpawnLocation(sp.getBlockX(), y + 1, sp.getBlockZ());
+                sender.sendMessage("platform at y=" + (y + 1));
+            }
             case "clear" -> { cannons.clear(); sender.sendMessage("cannons cleared"); }
             default -> { return false; }
         }
