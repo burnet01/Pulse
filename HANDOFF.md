@@ -1,6 +1,138 @@
 # Pulse performance work: handoff
 
-## Latest handoff
+## Latest handoff (1000-player campaign, 2026-12-11)
+
+The goal is now **1000 players at 20 TPS, at about 10 to 15 MSPT**.
+- Every optimization is a feature patch with a config toggle.
+- Optimizations that keep vanilla behavior are on by default. Anything with a thread-safety or behavior risk is opt-in.
+
+### Where we are
+
+All runs: laptop on AC power, simulation distance 6, 20 TPS. Results are in `bench/results.txt`; JFR profiles are in `bench/run/prof/<label>.jfr`.
+
+| Players | Bench | Avg MSPT | p95 / p99 | Run label |
+|---|---|---:|---|---|
+| 100 | crowd | 3.37 | | best (11.86 at the start) |
+| 300 | factions, AI frozen | 6.55 | | ac-p47-fac300 |
+| 300 | factions, AI on | 7.01 | 10.4 / 14.8 | p55-ai-pathtrue-fac300 |
+| 300 | spread over 150 blocks | 7.77 | | ac-p47-spr300 |
+| 500 | crowd (all in one spot), G1 | **12.74** | 32.5 / 37.1 | p56-g1-crowd500 |
+| 1000 | not run yet | | | rough estimate: high 20s to 30s on this laptop |
+
+### Results from the last session
+
+| Test | Result | Default |
+|---|---|---|
+| Parallel world ticking, 300 spread out (bots in one world) | 7.87 vs 7.77 ms; no thread errors | opt-in |
+| Async pathfinding, 300 factions, AI on | 7.01 vs 6.90 ms average (noise); p99 14.8 vs 25.3 ms | on |
+| Entity culling, 300 factions, AI on, baseline 7.01 | 8.57 ms with the result cache; 15.70 ms before the cache | opt-in |
+| Parallel sensors, 300 factions, AI on, few brain mobs | 7.36 vs 7.01 ms (noise) | opt-in |
+| ZGC vs G1, 500 crowd | ZGC 18.83 ms vs **G1 12.74 ms**: keep G1 | n/a |
+| Villagers and multi-world runs | see "Last runs" below | |
+
+### Patches added in this campaign (`pulse-server/minecraft-patches/features`)
+
+| Patch | What it does | Config |
+|---|---|---|
+| 0043 Fast entity broadcast | serializes a packet once and writes it to many connections | `network` toggles |
+| 0044 SOTW | /sotw with bossbar and opt-out (BeerSpigot-style) | `sotw.bossbar` |
+| 0045 TNT merging | identical primed TNT merges and explodes N times | `performance.entities.merge-tnt` |
+| 0046 Staggered pickup scans | | `performance.players.pickup-interval` |
+| 0047 Skip same-chunk map updates | | |
+| 0048 Spawn limit early exit | | |
+| 0049 Footstep toggles | | `performance.players/mobs.footstep-sounds` |
+| 0050 Far viewer throttle | far viewers get every 3rd movement packet | `performance.tracker.far-player-*` |
+| 0051 Leaf decay toggle | | `performance.chunks.leaf-decay` |
+| 0052 Global spawner values | | `spawners.*` |
+| 0053 Allocation-free outbox entries | | |
+| 0054 Defer tracker list changes | | `performance.tracker.change-interval` |
+| 0055 Sleep idle block entities | furnaces, brewing stands and campfires | `performance.block-entities.sleep-idle` |
+| 0056 Hub mode | nearest-N players in hub areas; API `dev.pulsemc.pulse.api.hub.PulseHub` | `hub.*` (cap off by default) |
+| 0057 Async player data writes | | `performance.players.async-data-saves` |
+| 0058 Lag Shield | lowers simulation, then view distance, during spikes, and restores them after | `lag-shield.*` |
+| 0059 Preload player data | runs on the async login thread | |
+| 0060 Compact block entity tickers | | |
+| 0061 Parallel world ticking | one thread per world | `parallel-world-ticking.*` (opt-in) |
+| 0062 Async pathfinding | A* on workers for moveTo and recompute | `performance.mobs.async-pathfinding.*` |
+| 0063 Skip zero movement + attribute lookups | from VMP and Gale | `performance.entities.skip-zero-movement` |
+| 0064 Raytrace entity culling | anti-ESP and bandwidth | `entity-culling.*` (opt-in) |
+| 0065 Parallel sensor phase | | `performance.mobs.parallel-sensors.*` (opt-in) |
+
+Also in this campaign:
+- The paper patch `0002-Cheap-canSee`.
+- Outer code in `pulse-server/src/main/java/dev/pulsemc/pulse/`: Sotw, MemoryReleaser, LagShield, ParallelWorlds, AsyncPaths, EntityCulling, ParallelSensors, plus ConfigManager and StartupOptimizer additions.
+
+### Thread-safety design of the opt-in parallel features
+
+**Parallel world ticking**
+- Workers are moonrise `TickThread` instances.
+- Cross-world `teleport()` calls made during the phase are queued by `ParallelWorlds.mustDefer`/`defer` and run on main afterwards.
+- Only the player's own world thread may use the packet buffer and outbox (`ownsConnection` / `ownsOutbox`). Any other thread sends directly.
+- Changes made so shared state is safe across worlds:
+  - Hopper and redstone static flags are thread-local in parallel mode.
+  - Scoreboard methods are synchronized.
+  - `MapIndex.getNextMapId` and `DimensionDataStorage` are synchronized.
+  - The tracker slot allocator is locked.
+  - `ActivationRange.maxBB` was made a local variable.
+  - Mid-tick tasks and the parallel tracker scan are skipped during the phase.
+
+**Async pathfinding**
+- Only `moveTo` and `recomputePath` go async. Direct `createPath` callers (brain behaviors, plugins) stay synchronous.
+- One search runs per mob at a time.
+- The region snapshot is built on main.
+- Each navigation creates its own PathFinder and NodeEvaluator; the evaluator flags are copied from the main one.
+- The path-type cache is bypassed on worker threads.
+- The marker `PathNavigation.PULSE_PENDING` keeps `isDone()` false while a search is in flight.
+
+**Parallel sensors**
+- The world thread waits while sensors run, so the world doesn't change underneath them.
+- Each sensor writes only its own mob's brain.
+- Targeting conditions are thread-local, and `AttributeMap` creates missing instances under a lock.
+- Only sensors in the `ParallelSensors.SAFE` whitelist run early. POI, block-search and plugin sensors run normally.
+
+**Culling**
+- Called from tracker `updatePlayer`, which may run on the parallel tracker scan threads.
+- Results are cached per entity in `Entity.pulse$cullCache` (viewer id → visible/hidden until a given tick).
+- Chunk reads use `getChunkIfLoaded`, which uses a lock-free map.
+
+### Workflow
+
+**Building**
+- The Minecraft source git repo is `pulse-server/src/minecraft/java` (base commit `13be705`).
+- Fixups: `git commit -qa --fixup=<hash>`, then `GIT_SEQUENCE_EDITOR=: git rebase -q -i --autosquash 13be705`.
+- Regenerate patches with `./gradlew rebuildMinecraftFeaturePatches`.
+- Build with `./gradlew createMojmapPaperclipJar -q`, then copy the jar to `bench/run/pulse-pNN.jar`.
+
+**Benchmarks**
+- `bench/run-bench.sh <jar> <label> <bots> <factions|crowd|walk|spread> [measure] [rate] [setup cmd]`
+- Configs are restored from `bench/run/preopt/`. Append test settings to `run/pulse.yml`; the crowd tests use `performance.mobs.ai-mode: frozen`.
+- Bench plugin commands: `bench platform N`, `bench factions N`, `bench villagers N` (a pen with workstations) and `bench worlds` (round-robins joining bots over the overworld, nether and end pads).
+- Rebuild the plugin with javac, using the classpath `run/libraries` plus `run/versions`, then package it with `jdk-25.0.2/bin/jar` into `run/plugins/PulseBench.jar`.
+- `PULSE_GC=zgc` switches the start script to ZGC. G1 is better here.
+- Analyze profiles with `python bench/jfrq.py <jfr> top N | children <m> | paths <m>`.
+
+**Rules**
+- No Gradle builds while a bench runs.
+- Keep runs to about 2 to 3 minutes.
+- Noise is about ±0.5 ms at 100 players and ±1 ms at 300.
+
+### Suggested next steps
+
+1. **Run 1000 players** on the crowd and spread benches to get a real number. The bot process may need more CPU affinity.
+2. **Crowd cost.** What's left is the player-to-player tracker fan-out (O(N²) movement packets) and young-GC pauses.
+   - Ideas: encode one movement packet per entity per tick and share it across all viewers. Reduce encode allocations.
+3. **Culling.** Check in-game pop-in around corners (bots can't test it). Consider making `players-only` the anti-ESP default.
+4. **Hub cap.** It was slower at 500 in one crowd (16.6 vs 14.75 ms) because of pairing churn. Try a 3 s refresh or more hysteresis.
+5. **Folia-style regionized ticking.** It was skipped as too risky. Revisit it only if one world can't hold 1000 players.
+
+### Last runs
+
+(filled in at the end of the session)
+
+---
+
+## Earlier handoff (100-player phase)
+
 
 Goal paused at the owner's request. The target is 2.0 MSPT or less in both 100-bot workloads, with 1.0 MSPT preferred. All numbers here use AC power, simulation distance 6, and the three full 30-second windows.
 
