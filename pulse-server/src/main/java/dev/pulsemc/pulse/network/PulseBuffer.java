@@ -146,7 +146,7 @@ public class PulseBuffer implements NetworkBuffer {
 
         var classes = java.util.Objects.requireNonNull(packetClasses);
         int flags = classes.getInt(packet.getClass());
-        if ((flags & BYPASS) != 0 || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()) {
+        if ((flags & BYPASS) != 0 || !dev.pulsemc.pulse.ParallelWorlds.ownsConnection(listener)) { // Pulse - Parallel world ticking: only the player's own world thread buffers
             listener.connection.send(packet, sendListener, true);
             return;
         }
@@ -349,7 +349,7 @@ public class PulseBuffer implements NetworkBuffer {
 
     // Returns false if the packet was not queued; the caller then uses the normal send path.
     public boolean pulse$fastQueue(final Packet<?> packet) {
-        if (!listener.connection.pulse$fastSend(packet)) {
+        if (!dev.pulsemc.pulse.ParallelWorlds.ownsConnection(listener) || !listener.connection.pulse$fastSend(packet)) { // Pulse - Parallel world ticking
             return false;
         }
         Metrics.logicalCounter.incrementAndGet();

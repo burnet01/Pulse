@@ -73,6 +73,8 @@ public class ConfigManager {
     public static boolean leafDecay = true;
     public static boolean sleepIdleBlockEntities = true;
     public static boolean asyncPlayerSaves = true;
+    public static volatile boolean parallelWorldTicking = false;
+    public static int parallelWorldThreads = 0;
     public static boolean lagShieldEnabled = true;
     public static double lagShieldLowerAbove = 45.0;
     public static double lagShieldRestoreBelow = 30.0;
@@ -339,6 +341,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Step seconds must be >= 1! Provided: %s").get();
             lagShieldRestoreAfterSeconds = new Setting<>(config, "lag-shield.restore-after-seconds", 60).validateType(Integer.class)
                     .validate(val -> val >= 0, "Restore seconds must be >= 0! Provided: %s").get();
+            parallelWorldTicking = new Setting<>(config, "parallel-world-ticking.enabled", false).validateType(Boolean.class).get();
+            parallelWorldThreads = new Setting<>(config, "parallel-world-ticking.threads", 0).validateType(Integer.class)
+                    .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
             asyncPlayerSaves = new Setting<>(config, "performance.players.async-data-saves", true)
                     .validateType(Boolean.class)
                     .get();
@@ -552,6 +557,16 @@ public class ConfigManager {
             sotw:
               # Show a countdown bossbar while SOTW is active.
               bossbar: true
+
+            # Parallel world ticking (opt-in, experimental): every world (overworld, nether, end, others) ticks on its
+            # own thread at the same time, so a tick costs about as much as the busiest world instead of all worlds
+            # added up. Cross-world moves (portals, teleports from inside world events) run right after the worlds
+            # finish. Packets, the Bukkit scheduler, joins and saves stay on the main thread. Plugins that share data
+            # between worlds without thread safety can misbehave: test your plugins before enabling on a live server.
+            parallel-world-ticking:
+              enabled: false
+              # Max worlds ticking at once. 0 = one thread per world.
+              threads: 0
 
             # Lag Shield: when the average tick time (last 5 seconds) reaches lower-above-mspt, simulation distance and
             # then view distance are lowered by 1 every step-seconds, down to the minimums. After the server has stayed
