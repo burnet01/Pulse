@@ -47,6 +47,7 @@ public class ConfigManager {
 
     // Performance - Entities
     public static boolean skipIdleTravel = true;
+    public static boolean skipSameSectionMoveChecks = true;
     public static boolean staggerIdleMobGoals = true;
 
     // Performance - Waypoints (locator bar)
@@ -267,6 +268,9 @@ public class ConfigManager {
 
             // Performance - Entities
             skipIdleTravel = new Setting<>(config, "performance.entities.skip-idle-travel", true)
+                    .validateType(Boolean.class)
+                    .get();
+            skipSameSectionMoveChecks = new Setting<>(config, "performance.entities.skip-same-section-move-checks", true)
                     .validateType(Boolean.class)
                     .get();
             staggerIdleMobGoals = new Setting<>(config, "performance.entities.stagger-idle-mob-goals", true)
@@ -789,6 +793,8 @@ public class ConfigManager {
               entities:
                 # Skip the physics step for mobs standing still on solid ground with no movement input.
                 skip-idle-travel: true
+                # Skip redundant entity section lookups for movement inside one chunk section.
+                skip-same-section-move-checks: true
                 # Skip alternate checks for new ordinary goals on resting, targetless mobs.
                 # Running goals, target acquisition, navigation and physics keep their usual cadence.
                 stagger-idle-mob-goals: true

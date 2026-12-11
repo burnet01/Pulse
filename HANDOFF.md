@@ -13,7 +13,10 @@ The last valid uncapped crowd result is **12.74 MSPT at 500 players**. The uncap
 - Patch 0066 reuses packet outbox lists after Netty finishes draining them. The toggle is `performance.network.reuse-outbox-batches`, enabled by default.
 - The fast entity broadcast path now includes swing and other animation packets. In the uncapped 1,000-player profile, swing handling accounted for 20% of sampled server-thread stacks and outbox array growth accounted for 11%.
 - Patch 0067 reuses Hub mode's distance selection array and adds `hub.refresh-interval-ticks`. The default is 20. Hub area membership is still checked every 20 ticks. The 60-tick trial applies only to the benchmark hub.
-- The next patch aggregates logical packet metrics once per broadcast. Its toggle is `performance.network.aggregate-broadcast-metrics`, enabled by default. The fallback send path retains its existing metrics and packet filters.
+- Patch 0068 aggregates logical packet metrics once per broadcast. Its toggle is `performance.network.aggregate-broadcast-metrics`, enabled by default.
+- Patch 0069 queues nearby sounds through the existing fast broadcast path while honoring packet filters and visibility. Its toggle is `performance.network.fast-local-sound-broadcast`, enabled by default.
+- Patch 0070 adds optional crowd movement throttling. `performance.tracker.crowd-player-interval: 1` disables it. The defaults for `crowd-player-viewers` and `crowd-player-distance` are 128 and 8 blocks. The fast path resynchronizes viewers after skipped updates.
+- The entity section movement patch skips repeated spatial-index checks within the same section and retains the thread ownership check. Its toggle is `performance.entities.skip-same-section-move-checks`, enabled by default.
 - The steady-state harness waits for all bots to spawn before starting their movement and combat. It rejects a measured sample with an unexpected count. Disable Lag Shield on fixed-distance comparisons because it can lower simulation distance during a crowded join.
 - Packaging needed a larger Gradle heap on this laptop. The p58 and p59 jars built with `./gradlew "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m" createMojmapPaperclipJar`.
 
@@ -28,7 +31,10 @@ All runs: laptop on AC power, simulation distance 6, 20 TPS. Results are in `ben
 | 300 | factions, AI on | 7.01 | 10.4 / 14.8 | p55-ai-pathtrue-fac300 |
 | 300 | spread over 150 blocks | 7.77 | | ac-p47-spr300 |
 | 500 | crowd (all in one spot), G1 | **12.74** | 32.5 / 37.1 | p56-g1-crowd500 |
-| 1000 | not run yet | | | rough estimate: high 20s to 30s on this laptop |
+| 1000 | spread across three parallel worlds, AI on | **31.43** | 43.35 / 70.93 | p59-3w-spread1000 |
+| 1000 | capped crowd, cap 96, refresh 60 ticks | 51.30 | 123.37 / 232.95 | p59-hub96-crowd1000, first full window only |
+
+The p59 spread run held 19.97 and 20.00 TPS across two full 30-second windows, with all 1,000 bots online and no kicks. Tail percentiles in the table exclude the 11-tick cutoff sample. The capped crowd run lost connections after its first full window and did not yield a valid 60-second result. The chart is in `bench/run/pulse-mspt.svg`.
 
 ### Results from the last session
 
