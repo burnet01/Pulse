@@ -94,6 +94,20 @@ public class ConfigManager {
      * Loads config and generates error messages
      * @return true if config has errors or warnings
      */
+    // Advancements on/off. Read before datapacks load (they load before the rest of this config), see
+    // peekAdvancementsEnabled().
+    public static boolean advancementsEnabled = true;
+
+    public static boolean peekAdvancementsEnabled() {
+        try {
+            if (FILE.exists()) {
+                advancementsEnabled = YamlConfiguration.loadConfiguration(FILE).getBoolean("advancements.enabled", true);
+            }
+        } catch (Throwable ignored) {
+        }
+        return advancementsEnabled;
+    }
+
     public static boolean load() {
         lastLoadReport.clear();
         try {
@@ -101,6 +115,13 @@ public class ConfigManager {
 
             YamlConfiguration config = YamlConfiguration.loadConfiguration(FILE);
 
+
+            boolean pulseAdvancements = new Setting<>(config, "advancements.enabled", true)
+                    .validateType(Boolean.class)
+                    .get();
+            if (pulseAdvancements != advancementsEnabled) {
+                lastLoadReport.add(mm.deserialize("<yellow>advancements.enabled changes apply after a restart or /minecraft:reload"));
+            }
 
             // Core
             enabled = new Setting<>(config, "core.enabled", true)
@@ -394,6 +415,15 @@ public class ConfigManager {
             core:
               # Enable Pulse system.
               # If false, server behaves like vanilla Paper.
+              enabled: true
+
+            # Advancements
+            advancements:
+              # false = the server has no advancements at all: none are loaded, no criteria are checked, nothing is
+              # awarded, no toasts or advancement packets are sent, and player advancement files are neither read nor
+              # written (existing progress is kept on disk, so turning this back on restores it).
+              # Note: recipe-book unlocks come from advancements too, so recipes no longer auto-unlock (crafting
+              # itself still works). Requires a restart.
               enabled: true
             
             # Packet batching (core Pulse feature)
