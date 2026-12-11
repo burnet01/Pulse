@@ -24,6 +24,15 @@ public final class PulseBench extends JavaPlugin implements Listener {
     private String label = "run";
     private org.bukkit.scheduler.BukkitTask reportTask;
 
+    private final List<Location> worldPads = new ArrayList<>();
+    private int joinCounter;
+
+    @EventHandler public void onJoin(org.bukkit.event.player.PlayerJoinEvent event) {
+        if (worldPads.isEmpty()) return;
+        Location pad = worldPads.get(joinCounter++ % worldPads.size());
+        if (pad != null) Bukkit.getScheduler().runTaskLater(this, () -> event.getPlayer().teleport(pad), 20);
+    }
+
     @Override public void onEnable() {
         getServer().getPluginManager().registerEvents(this, this);
         try {
@@ -94,6 +103,42 @@ public final class PulseBench extends JavaPlugin implements Listener {
                 sender.sendMessage("platform at y=" + (y + 1));
             }
             case "clear" -> { cannons.clear(); sender.sendMessage("cannons cleared"); }
+            case "villagers" -> {
+                // N villagers with beds and workstations in a 40x40 pen at spawn, so brain AI and sensors run near players.
+                int n = Integer.parseInt(args[1]);
+                Location sp = w.getSpawnLocation();
+                int y = w.getHighestBlockYAt(sp.getBlockX() + 40, sp.getBlockZ()) + 1;
+                int cx = sp.getBlockX() + 40, cz = sp.getBlockZ();
+                for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) w.getChunkAt((cx >> 4) + dx, (cz >> 4) + dz).setForceLoaded(true);
+                for (int x = -20; x <= 20; x++) for (int z = -20; z <= 20; z++) {
+                    w.getBlockAt(cx + x, y - 1, cz + z).setType(Material.STONE, false);
+                    for (int dy = 0; dy <= 4; dy++) w.getBlockAt(cx + x, y + dy, cz + z).setType(Material.AIR, false);
+                    if (Math.abs(x) == 20 || Math.abs(z) == 20) w.getBlockAt(cx + x, y, cz + z).setType(Material.OAK_FENCE, false);
+                }
+                Material[] jobs = {Material.COMPOSTER, Material.LECTERN, Material.BARREL, Material.SMOKER, Material.BLAST_FURNACE, Material.CARTOGRAPHY_TABLE};
+                for (int i = 0; i < 24; i++) w.getBlockAt(cx - 18 + (i % 12) * 3, y, cz - 18 + (i / 12) * 36).setType(jobs[i % jobs.length]);
+                for (int i = 0; i < n; i++) {
+                    Location vl = new Location(w, cx - 18 + (i * 7) % 36 + 0.5, y, cz - 16 + (i * 13) % 32 + 0.5);
+                    w.spawn(vl, Villager.class, v -> { v.setPersistent(true); v.setRemoveWhenFarAway(false); });
+                }
+                sender.sendMessage("spawned " + n + " villagers at " + cx + "," + y + "," + cz);
+            }
+            case "worlds" -> {
+                // Spread joining players over overworld / nether / end (round robin) onto flat pads.
+                worldPads.clear();
+                worldPads.add(null);
+                for (World other : Bukkit.getWorlds()) {
+                    if (other.getEnvironment() == World.Environment.NORMAL) continue;
+                    int y = other.getEnvironment() == World.Environment.NETHER ? 100 : 80;
+                    int bx = 0, bz = other.getEnvironment() == World.Environment.THE_END ? 400 : 0;
+                    for (int x = -32; x < 32; x++) for (int z = -32; z < 32; z++) {
+                        other.getBlockAt(bx + x, y - 1, bz + z).setType(Material.STONE, false);
+                        for (int dy = 0; dy <= 6; dy++) other.getBlockAt(bx + x, y + dy, bz + z).setType(Material.AIR, false);
+                    }
+                    worldPads.add(new Location(other, bx + 0.5, y, bz + 0.5));
+                }
+                sender.sendMessage("world pads: " + worldPads.size());
+            }
             default -> { return false; }
         }
         return true;
