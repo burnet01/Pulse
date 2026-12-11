@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:11:32 -0600
+Subject: [PATCH] Local nearest player for targeting
+
+Mob goals (tempt, look at player, attack, avoid) looked up the nearest
+player by testing every player in the world: mobs x players per tick, which
+explodes on large servers. When the targeting conditions have a range (with
+Purpur's head visibility multipliers accounted for) of at most 150 blocks,
+search only the source chunk's GENERAL_SMALL nearby-player list (10 chunk
+square radius, so every player within 160 blocks). Results are identical.
+
+diff --git a/net/minecraft/server/level/ServerEntityGetter.java b/net/minecraft/server/level/ServerEntityGetter.java
+index 878000d1b5ec5d7944fc4da9ff9936fe78d044fc..ec382d90bc5323e0ddde952bc1130a6ca85e43b3 100644
+--- a/net/minecraft/server/level/ServerEntityGetter.java
++++ b/net/minecraft/server/level/ServerEntityGetter.java
+@@ -15,10 +15,41 @@ public interface ServerEntityGetter extends EntityGetter {
+     ServerLevel getLevel();
+ 
+     default @Nullable Player getNearestPlayer(TargetingConditions targetingConditions, LivingEntity source) {
+-        return this.getNearestEntity(this.players(), targetingConditions, source, source.getX(), source.getY(), source.getZ());
++        return this.getNearestPlayer(targetingConditions, source, source.getX(), source.getY(), source.getZ()); // Pulse - Local nearest player for targeting
+     }
+ 
+     default @Nullable Player getNearestPlayer(TargetingConditions targetingConditions, LivingEntity source, double x, double y, double z) {
++        // Pulse start - Local nearest player for targeting
++        // Mob goals (tempt, look at, attack, avoid) scanned every player in the world: mobs x players per tick.
++        // A player can only pass a ranged test within maxReach of the source, and every player within 150 blocks
++        // is in the source chunk's GENERAL_SMALL list (square, 10 chunk radius), so searching that list is exact.
++        final ServerLevel level = this.getLevel();
++        final double reach = targetingConditions.pulse$maxReach(level);
++        if (reach > 0.0 && reach <= 150.0 && source.level() == level) {
++            final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk tracked = ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel) level).moonrise$getNearbyPlayers().getChunk(source.chunkPosition());
++            if (tracked == null) {
++                return null;
++            }
++            final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> players = tracked.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_SMALL);
++            if (players == null) {
++                return null;
++            }
++            final ServerPlayer[] raw = players.getRawDataUnchecked();
++            double best = -1.0;
++            Player result = null;
++            for (int i = 0, len = players.size(); i < len; ++i) {
++                final ServerPlayer player = raw[i];
++                if (targetingConditions.test(level, source, player)) {
++                    final double dist = player.distanceToSqr(x, y, z);
++                    if (best == -1.0 || dist < best) {
++                        best = dist;
++                        result = player;
++                    }
++                }
++            }
++            return result;
++        }
++        // Pulse end - Local nearest player for targeting
+         return this.getNearestEntity(this.players(), targetingConditions, source, x, y, z);
+     }
+ 
+diff --git a/net/minecraft/world/entity/ai/targeting/TargetingConditions.java b/net/minecraft/world/entity/ai/targeting/TargetingConditions.java
+index 8307ed8d1c86ed0243c038420d2c44b02df21fe3..94ff730a44d8ab1019cd5876a9cee13d7927f4fa 100644
+--- a/net/minecraft/world/entity/ai/targeting/TargetingConditions.java
++++ b/net/minecraft/world/entity/ai/targeting/TargetingConditions.java
+@@ -56,6 +56,22 @@ public class TargetingConditions {
+         return this;
+     }
+ 
++    // Pulse start - Local nearest player for targeting
++    // Upper bound on the distance from the source at which test() can pass, or -1 if unbounded.
++    public double pulse$maxReach(ServerLevel level) {
++        if (this.range <= 0.0) {
++            return -1.0;
++        }
++        double mult = 1.0;
++        if (this.testInvisible) {
++            final org.purpurmc.purpur.PurpurWorldConfig purpur = level.purpurConfig;
++            mult = Math.max(mult, Math.max(Math.max(purpur.skeletonHeadVisibilityPercent, purpur.zombieHeadVisibilityPercent),
++                Math.max(purpur.piglinHeadVisibilityPercent, purpur.creeperHeadVisibilityPercent)));
++        }
++        return Math.max(this.range * mult, 2.0);
++    }
++    // Pulse end - Local nearest player for targeting
++
+     public boolean test(ServerLevel level, @Nullable LivingEntity entity, LivingEntity target) {
+         if (entity == target) {
+             return false;

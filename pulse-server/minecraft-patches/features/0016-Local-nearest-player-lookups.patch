@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:08:57 -0600
+Subject: [PATCH] Local nearest player lookups
+
+getNearestPlayer scanned every player in the world. Natural spawn attempts,
+mob despawn checks and many goals call it per mob per tick, which is
+O(mobs x players). ServerLevel now searches the position chunk's
+GENERAL_SMALL nearby-player list (10 chunk square radius): any player outside
+it is at least 160 blocks away, so a local nearest closer than that, or any
+bounded search of at most 150 blocks, is exact. Otherwise it falls back to
+the full scan. Results are identical.
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index cf9f8712be0dd00f085f09fac2682e1b7ec930a1..c3153c5296abcbdfdc3eb6b58f7e775b36ead5c8 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2762,6 +2762,40 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         return i == -1 || this.chunkSource.chunkMap.anyPlayerCloseEnoughTo(pos, i);
+     }
+ 
++    // Pulse start - Local nearest player lookups
++    // getNearestPlayer scanned every player in the world. Spawn attempts, despawn checks and many goals call it per
++    // mob per tick: O(mobs x players). Players outside the position chunk's GENERAL_SMALL list (square, 10 chunk
++    // radius) are >= 160 blocks away, so a local nearest closer than that (or any bounded search within 150 blocks)
++    // is exact; otherwise fall back to the full scan. Results are identical.
++    private static final double PULSE_LOCAL_PLAYER_RANGE_SQ = 160.0 * 160.0;
++
++    @Override
++    public @Nullable Player getNearestPlayer(double x, double y, double z, double distance, java.util.function.@Nullable Predicate<Entity> predicate) {
++        final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk tracked = this.moonrise$getNearbyPlayers().getChunk(Mth.floor(x) >> 4, Mth.floor(z) >> 4);
++        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> players = tracked == null ? null : tracked.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_SMALL);
++        if (players == null) {
++            return distance > 0.0 && distance <= 150.0 ? null : super.getNearestPlayer(x, y, z, distance, predicate);
++        }
++        final ServerPlayer[] raw = players.getRawDataUnchecked();
++        double best = -1.0;
++        Player result = null;
++        for (int i = 0, len = players.size(); i < len; ++i) {
++            final ServerPlayer player = raw[i];
++            if (predicate == null || predicate.test(player)) {
++                final double d1 = player.distanceToSqr(x, y, z);
++                if ((distance < 0.0 || d1 < distance * distance) && (best == -1.0 || d1 < best)) {
++                    best = d1;
++                    result = player;
++                }
++            }
++        }
++        if ((result != null && best < PULSE_LOCAL_PLAYER_RANGE_SQ) || (distance > 0.0 && distance <= 150.0)) {
++            return result;
++        }
++        return super.getNearestPlayer(x, y, z, distance, predicate);
++    }
++    // Pulse end - Local nearest player lookups
++
+     // Pulse start - Cheap spawn position checks
+     public long pulse$spawnCheckKey = Long.MIN_VALUE;
+     public long pulse$spawnCheckTime = Long.MIN_VALUE;

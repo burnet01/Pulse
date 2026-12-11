@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:19:35 -0600
+Subject: [PATCH] Entity-centric activation
+
+Paper collected every entity inside each player's activation box: a list
+built per player and O(players x nearby entities) work, which is O(players^2)
+in crowds. Visit each ticking entity once instead and test the players in its
+chunk's GENERAL_SMALL list (10 chunk square radius: every player within 160
+blocks, while activation boxes reach at most 150; otherwise Paper's loop is
+used). Same boxes and results. Activation stops at the first matching player;
+only mobs keep scanning nearby players for the DAB priority.
+
+diff --git a/io/papermc/paper/entity/activation/ActivationRange.java b/io/papermc/paper/entity/activation/ActivationRange.java
+index 47e80dbfd0200ac74dca20f17b7e88aa8af1587c..98cd58f6ae8f7eac825c09b98c95915c4dca2e51 100644
+--- a/io/papermc/paper/entity/activation/ActivationRange.java
++++ b/io/papermc/paper/entity/activation/ActivationRange.java
+@@ -141,6 +141,14 @@ public final class ActivationRange {
+         maxRange = Math.max(maxRange, villagerActivationRange);
+         maxRange = Math.min((world.spigotConfig.simulationDistance << 4) - 8, maxRange);
+ 
++        // Pulse start - Entity-centric activation
++        if (maxRange <= 150 && world instanceof net.minecraft.server.level.ServerLevel serverLevel) {
++            pulse$activateEntities(serverLevel, maxRange, miscActivationRange, raiderActivationRange, animalActivationRange,
++                monsterActivationRange, waterActivationRange, flyingActivationRange, villagerActivationRange);
++            return;
++        }
++        // Pulse end - Entity-centric activation
++
+         for (final Player player : world.players()) {
+             player.activatedTick = MinecraftServer.currentTick;
+             if (world.spigotConfig.ignoreSpectatorActivation && player.isSpectator()) {
+@@ -172,6 +180,79 @@ public final class ActivationRange {
+         }
+     }
+ 
++    // Pulse start - Entity-centric activation
++    // Paper collected every entity inside each player's activation box: O(players x nearby entities) with a list
++    // built per player, i.e. O(players^2) in crowds. Instead visit each ticking entity once and test the players in
++    // its chunk's GENERAL_SMALL list (10 chunk square radius, so every player within 160 blocks; activation boxes
++    // reach at most 150). Same boxes, same results; activation stops at the first matching player, and only mobs
++    // (DAB) look at every nearby player.
++    private static boolean pulse$intersects(final AABB a, final double inflateXZ, final double inflateY, final AABB b) {
++        return a.minX - inflateXZ < b.maxX && a.maxX + inflateXZ > b.minX
++            && a.minY - inflateY < b.maxY && a.maxY + inflateY > b.minY
++            && a.minZ - inflateXZ < b.maxZ && a.maxZ + inflateXZ > b.minZ;
++    }
++
++    private static void pulse$activateEntities(final net.minecraft.server.level.ServerLevel world, final int maxRange,
++                                               final int misc, final int raider, final int animal, final int monster,
++                                               final int water, final int flying, final int villager) {
++        final int now = MinecraftServer.currentTick;
++        final boolean ignoreSpectators = world.spigotConfig.ignoreSpectatorActivation;
++        final boolean afkTicks = world.purpurConfig.idleTimeoutTickNearbyEntities;
++        for (final Player player : world.players()) {
++            player.activatedTick = now;
++        }
++        final double height = world.getHeight();
++        final boolean tickMarkers = world.paperConfig().entities.markers.tick;
++        final boolean dab = dev.pulsemc.pulse.ConfigManager.dabEnabled;
++        final ca.spottedleaf.moonrise.common.misc.NearbyPlayers nearbyPlayers = world.moonrise$getNearbyPlayers();
++
++        world.pulse$entityTickList().forEach(entity -> {
++            if (!tickMarkers && entity instanceof Marker) {
++                return;
++            }
++            final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk tracked = nearbyPlayers.getChunk(entity.chunkPosition());
++            if (tracked == null) {
++                return;
++            }
++            final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.server.level.ServerPlayer> players = tracked.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_SMALL);
++            if (players == null) {
++                return;
++            }
++            final ActivationType type = entity.activationType;
++            final int typeRange = type == ActivationType.MISC ? misc : type == ActivationType.RAIDER ? raider
++                : type == ActivationType.ANIMAL ? animal : type == ActivationType.MONSTER ? monster
++                : type == ActivationType.WATER ? water : type == ActivationType.FLYING_MONSTER ? flying
++                : type == ActivationType.VILLAGER ? villager : maxRange;
++            final boolean doDab = dab && entity instanceof Mob;
++            boolean needsActivation = now > entity.activatedTick;
++            if (!needsActivation && !doDab) {
++                return;
++            }
++            final AABB box = entity.getBoundingBox();
++            final net.minecraft.server.level.ServerPlayer[] raw = players.getRawDataUnchecked();
++            for (int i = 0, len = players.size(); i < len; ++i) {
++                final net.minecraft.server.level.ServerPlayer player = raw[i];
++                if ((ignoreSpectators && player.isSpectator()) || (!afkTicks && player.isAfk())) {
++                    continue;
++                }
++                final AABB playerBox = player.getBoundingBox();
++                if (!pulse$intersects(playerBox, maxRange, height, box)) {
++                    continue;
++                }
++                if (needsActivation && (entity.defaultActivationState || pulse$intersects(playerBox, typeRange, height, box))) {
++                    entity.activatedTick = now;
++                    needsActivation = false;
++                }
++                if (doDab) {
++                    pulse$updatePriority(entity, player);
++                } else if (!needsActivation) {
++                    return;
++                }
++            }
++        });
++    }
++    // Pulse end - Entity-centric activation
++
+     // Pulse start - Dynamic activation of brain
+     // Pufferfish-style DAB: mobs far from every player run goal/brain AI every N ticks, N growing with distance.
+     // Movement, navigation and controls still tick every tick, so motion stays smooth.
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index c3153c5296abcbdfdc3eb6b58f7e775b36ead5c8..bffa6ef2b8823ebcadd35d6df15c1dfca1f302a1 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2796,6 +2796,8 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+     }
+     // Pulse end - Local nearest player lookups
+ 
++    public net.minecraft.world.level.entity.EntityTickList pulse$entityTickList() { return this.entityTickList; } // Pulse - Entity-centric activation
++
+     // Pulse start - Cheap spawn position checks
+     public long pulse$spawnCheckKey = Long.MIN_VALUE;
+     public long pulse$spawnCheckTime = Long.MIN_VALUE;

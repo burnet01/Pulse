@@ -14,6 +14,22 @@ O(players^2) per move, ~11% of the server thread at just 20 players.
   their own tick every performance.waypoints.update-interval ticks
   (default 10; 1 = vanilla immediate updates)
 
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 210d6c9562380edfacaec89a75a0d508635cd455..5f0585b89d69c21817d7bd1941b09be0656ac850 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -716,6 +716,11 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         if (!player.isRemoved()) {
+             this.chunkMap.move(player);
+             if (player.isReceivingWaypoints()) {
++                // Pulse start - Optimize waypoint manager
++                if (dev.pulsemc.pulse.ConfigManager.waypointUpdateInterval > 1) {
++                    player.pulse$waypointDirty = true; // flushed from the player's tick
++                } else
++                // Pulse end - Optimize waypoint manager
+                 this.level.getWaypointManager().updatePlayer(player);
+             }
+         }
 diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
 index 1a6da393cf83c86d24085ecf6aa4c523fde1c3b7..362776b48a4cadc9e5757afac6be3f1e53a531bc 100644
 --- a/net/minecraft/server/level/ServerPlayer.java
@@ -47,7 +63,7 @@ index 1a6da393cf83c86d24085ecf6aa4c523fde1c3b7..362776b48a4cadc9e5757afac6be3f1e
              if (valid && !this.isSpectator() || !this.touchingUnloadedChunk()) { // Paper - don't tick dead players that are not in the world currently (pending respawn)
                  super.tick();
 diff --git a/net/minecraft/server/waypoints/ServerWaypointManager.java b/net/minecraft/server/waypoints/ServerWaypointManager.java
-index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479cda31dec 100644
+index 471e558a609c9e457720660b90fe57322b860461..2d8b9d0db5c0f8ae3f2fb495ec1f0f85f785fbf0 100644
 --- a/net/minecraft/server/waypoints/ServerWaypointManager.java
 +++ b/net/minecraft/server/waypoints/ServerWaypointManager.java
 @@ -18,7 +18,34 @@ import net.minecraft.world.waypoints.WaypointTransmitter;
@@ -86,7 +102,7 @@ index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479
  
      @Override
      public void trackWaypoint(WaypointTransmitter waypoint) {
-@@ -32,23 +59,36 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+@@ -32,23 +59,55 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
      @Override
      public void updateWaypoint(WaypointTransmitter waypoint) {
          if (this.waypoints.contains(waypoint)) {
@@ -97,18 +113,37 @@ index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479
 -                this.updateConnection(entry.getKey(), waypoint, entry.getValue());
 +            if (this.locatorBarDisabled()) return; // Pulse - Optimize waypoint manager
 +            final Map<ServerPlayer, WaypointTransmitter.Connection> column = this.byWaypoint.get(waypoint);
-+            if (column != null && !column.isEmpty()) {
-+                for (Entry<ServerPlayer, WaypointTransmitter.Connection> entry : new java.util.ArrayList<>(column.entrySet())) {
-+                    this.updateConnection(entry.getKey(), waypoint, entry.getValue());
++            java.util.List<ServerPlayer> broken = null;
++            if (column != null) {
++                for (Entry<ServerPlayer, WaypointTransmitter.Connection> entry : column.entrySet()) {
++                    if (entry.getKey() == waypoint) continue;
++                    if (!entry.getValue().isBroken()) {
++                        entry.getValue().update();
++                    } else {
++                        if (broken == null) broken = new java.util.ArrayList<>();
++                        broken.add(entry.getKey());
++                    }
++                }
++            }
++            if (broken != null) {
++                for (ServerPlayer serverPlayer : broken) {
++                    final Map<ServerPlayer, WaypointTransmitter.Connection> current = this.byWaypoint.get(waypoint);
++                    final WaypointTransmitter.Connection connection = current == null ? null : current.get(serverPlayer);
++                    if (connection != null) this.pulse$reconnect(serverPlayer, waypoint, connection);
 +                }
              }
  
 -            for (ServerPlayer serverPlayer : set) {
 -                this.createConnection(serverPlayer, waypoint);
-+            for (ServerPlayer serverPlayer : this.players) {
-+                final Map<ServerPlayer, WaypointTransmitter.Connection> current = this.byWaypoint.get(waypoint);
-+                if (current == null || !current.containsKey(serverPlayer)) {
-+                    this.createConnection(serverPlayer, waypoint);
++            // Only look for missing connections when some are missing.
++            final Map<ServerPlayer, WaypointTransmitter.Connection> current = this.byWaypoint.get(waypoint);
++            final int expected = this.players.size() - (waypoint instanceof ServerPlayer self && this.players.contains(self) ? 1 : 0);
++            if (current == null || current.size() < expected) {
++                for (ServerPlayer serverPlayer : this.players) {
++                    final Map<ServerPlayer, WaypointTransmitter.Connection> now = this.byWaypoint.get(waypoint);
++                    if (now == null || !now.containsKey(serverPlayer)) {
++                        this.createConnection(serverPlayer, waypoint);
++                    }
 +                }
              }
          }
@@ -132,7 +167,7 @@ index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479
          this.waypoints.remove(waypoint);
      }
  
-@@ -65,30 +105,42 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+@@ -65,30 +124,61 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
      }
  
      public void updatePlayer(ServerPlayer player) {
@@ -143,18 +178,37 @@ index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479
 -            this.updateConnection(player, entry.getKey(), entry.getValue());
 +        if (this.locatorBarDisabled()) return; // Pulse - Optimize waypoint manager
 +        final Map<WaypointTransmitter, WaypointTransmitter.Connection> row = this.byPlayer.get(player);
-+        if (row != null && !row.isEmpty()) {
-+            for (Entry<WaypointTransmitter, WaypointTransmitter.Connection> entry : new java.util.ArrayList<>(row.entrySet())) {
-+                this.updateConnection(player, entry.getKey(), entry.getValue());
++        java.util.List<WaypointTransmitter> broken = null;
++        if (row != null) {
++            for (Entry<WaypointTransmitter, WaypointTransmitter.Connection> entry : row.entrySet()) {
++                if (entry.getKey() == player) continue;
++                if (!entry.getValue().isBroken()) {
++                    entry.getValue().update();
++                } else {
++                    if (broken == null) broken = new java.util.ArrayList<>();
++                    broken.add(entry.getKey());
++                }
++            }
++        }
++        if (broken != null) {
++            for (WaypointTransmitter waypoint : broken) {
++                final Map<WaypointTransmitter, WaypointTransmitter.Connection> current = this.byPlayer.get(player);
++                final WaypointTransmitter.Connection connection = current == null ? null : current.get(waypoint);
++                if (connection != null) this.pulse$reconnect(player, waypoint, connection);
 +            }
          }
  
 -        for (WaypointTransmitter waypointTransmitter : set) {
 -            this.createConnection(player, waypointTransmitter);
-+        for (WaypointTransmitter waypointTransmitter : this.waypoints) {
-+            final Map<WaypointTransmitter, WaypointTransmitter.Connection> current = this.byPlayer.get(player);
-+            if (current == null || !current.containsKey(waypointTransmitter)) {
-+                this.createConnection(player, waypointTransmitter);
++        // Only look for missing connections when some are missing.
++        final Map<WaypointTransmitter, WaypointTransmitter.Connection> current = this.byPlayer.get(player);
++        final int expected = this.waypoints.size() - (this.waypoints.contains(player) ? 1 : 0);
++        if (current == null || current.size() < expected) {
++            for (WaypointTransmitter waypointTransmitter : this.waypoints) {
++                final Map<WaypointTransmitter, WaypointTransmitter.Connection> now = this.byPlayer.get(player);
++                if (now == null || !now.containsKey(waypointTransmitter)) {
++                    this.createConnection(player, waypointTransmitter);
++                }
 +            }
          }
      }
@@ -188,7 +242,7 @@ index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479
      }
  
      public void remakeConnections(WaypointTransmitter waypoint) {
-@@ -109,10 +161,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+@@ -109,10 +199,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
          if (player != waypoint) {
              if (isLocatorBarEnabledFor(player)) {
                  waypoint.makeWaypointConnectionWith(player).ifPresentOrElse(connection -> {
@@ -201,7 +255,27 @@ index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479
                      if (connection != null) {
                          connection.disconnect();
                      }
-@@ -129,10 +181,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+@@ -121,6 +211,19 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+         }
+     }
+ 
++    // Pulse start - Optimize waypoint manager
++    // Gamerule already checked by the caller (locatorBarDisabled); all players here share one level.
++    private void pulse$reconnect(ServerPlayer player, WaypointTransmitter waypoint, WaypointTransmitter.Connection connection) {
++        waypoint.makeWaypointConnectionWith(player).ifPresentOrElse(connection1 -> {
++            connection1.connect();
++            this.putConnection(player, waypoint, connection1);
++        }, () -> {
++            connection.disconnect();
++            this.removeConnection(player, waypoint);
++        });
++    }
++    // Pulse end - Optimize waypoint manager
++
+     private void updateConnection(ServerPlayer player, WaypointTransmitter waypoint, WaypointTransmitter.Connection connection) {
+         if (player != waypoint) {
+             if (isLocatorBarEnabledFor(player)) {
+@@ -129,10 +232,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
                  } else {
                      waypoint.makeWaypointConnectionWith(player).ifPresentOrElse(connection1 -> {
                          connection1.connect();

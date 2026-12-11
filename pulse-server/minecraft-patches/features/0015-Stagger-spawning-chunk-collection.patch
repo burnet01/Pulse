@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:08:05 -0600
+Subject: [PATCH] Stagger spawning chunk collection
+
+collectSpawningChunks ran the per-player spawn range check for every ticking
+chunk every tick, only for the staggered spawn turn to discard most of them.
+Apply the stagger first (outside thunderstorms, which need every chunk) and
+credit visited chunks with the skipped ticks of inhabited time, so regional
+difficulty grows at the vanilla rate.
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 1fd576d3ef8f23a56acd2dcb1591602625359613..6b874bf8f30413119d1655d20358529dcd85a42a 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -745,6 +745,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+     // Paper end - optimise chunk tick iteration
+ 
++    // Pulse start - Stagger spawning chunk collection
++    // When set, collectSpawningChunks only returned chunks whose staggered spawn turn is this tick; each of them
++    // stands in for `pulse$collectStride` ticks of inhabited time.
++    public int pulse$collectStride = 1;
++    // Pulse end - Stagger spawning chunk collection
++
+     void collectSpawningChunks(List<LevelChunk> output) {
+         // Paper start - optimise chunk tick iteration
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.level.chunk.LevelChunk> tickingChunks = ((ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickServerLevel)this.level).moonrise$getPlayerTickingChunks();
+@@ -752,9 +758,26 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final LevelChunk[] raw = tickingChunks.getRawDataUnchecked();
+         final int size = tickingChunks.size();
+ 
++        // Pulse start - Stagger spawning chunk collection
++        // Apply the staggered spawn turn before the per-player range check, which otherwise runs for every ticking
++        // chunk every tick. Thunder needs every chunk, so storms use the full pass.
++        final int stride = dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
++        final boolean stagger = stride > 1 && !this.level.isThundering();
++        final int time = (int) this.level.getGameTime();
++        this.pulse$collectStride = stagger ? stride : 1;
++        // Pulse end - Stagger spawning chunk collection
++
+         Objects.checkFromToIndex(0, size, raw.length);
+         for (int i = 0; i < size; ++i) {
+             final LevelChunk levelChunk = raw[i];
++            // Pulse start - Stagger spawning chunk collection
++            if (stagger) {
++                final ChunkPos cp = levelChunk.getPos();
++                if (Math.floorMod(cp.x * 3 + cp.z * 7 + time, stride) != 0) {
++                    continue;
++                }
++            }
++            // Pulse end - Stagger spawning chunk collection
+ 
+             if (!this.isChunkNearPlayer((ChunkMap)(Object)this, levelChunk.getPos(), levelChunk)) {
+                 continue;
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 8677e7b4d752e833a38b230f1836d5fbb85eba12..c7cb777a4dfde0f6715d539048c61a6c3d4a3953 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -611,7 +611,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+ 
+     private void tickSpawningChunk(LevelChunk chunk, long timeInhabited, List<MobCategory> spawnCategories, NaturalSpawner.SpawnState spawnState) {
+         ChunkPos pos = chunk.getPos();
+-        chunk.incrementInhabitedTime(timeInhabited);
++        chunk.incrementInhabitedTime(timeInhabited * this.chunkMap.pulse$collectStride); // Pulse - Stagger spawning chunk collection
+         if (true) { // Paper - rewrite chunk system
+             this.level.tickThunder(chunk);
+         }
