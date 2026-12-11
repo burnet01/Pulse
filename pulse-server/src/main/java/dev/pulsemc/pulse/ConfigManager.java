@@ -42,6 +42,9 @@ public class ConfigManager {
     // Performance - Entities
     public static boolean skipIdleTravel = true;
 
+    // Performance - Waypoints (locator bar)
+    public static int waypointUpdateInterval = 10;
+
     // Performance - Natural spawning
     public static int spawnChunkInterval = 4;
 
@@ -145,6 +148,12 @@ public class ConfigManager {
             // Performance - Entities
             skipIdleTravel = new Setting<>(config, "performance.entities.skip-idle-travel", true)
                     .validateType(Boolean.class)
+                    .get();
+
+            // Performance - Waypoints (locator bar)
+            waypointUpdateInterval = new Setting<>(config, "performance.waypoints.update-interval", 10)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Waypoint update interval must be >= 1! Provided: %s")
                     .get();
 
             // Performance - Natural spawning
@@ -345,6 +354,12 @@ public class ConfigManager {
               entities:
                 # Skip the physics step for mobs standing still on solid ground with no movement input.
                 skip-idle-travel: true
+            
+              # Locator bar (player waypoints). Every player is connected to every other player in the world,
+              # so updating on every movement packet is O(players^2).
+              waypoints:
+                # Moving players refresh their locator-bar connections once every this many ticks. 1 = vanilla.
+                update-interval: 10
             
               # Natural mob spawning.
               spawning:
