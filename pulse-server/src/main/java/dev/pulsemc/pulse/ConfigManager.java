@@ -81,6 +81,8 @@ public class ConfigManager {
     public static boolean entityCulling = false;
     public static boolean entityCullingPlayersOnly = false;
     public static double entityCullingMinDistance = 4.0;
+    public static int entityCullingVisibleTicks = 40;
+    public static int entityCullingHiddenTicks = 5;
     public static int asyncPathThreads = 0;
     public static int parallelWorldThreads = 0;
     public static boolean lagShieldEnabled = true;
@@ -351,6 +353,10 @@ public class ConfigManager {
                     .validate(val -> val >= 0, "Restore seconds must be >= 0! Provided: %s").get();
             entityCulling = new Setting<>(config, "entity-culling.enabled", false).validateType(Boolean.class).get();
             entityCullingPlayersOnly = new Setting<>(config, "entity-culling.players-only", false).validateType(Boolean.class).get();
+            entityCullingVisibleTicks = new Setting<>(config, "entity-culling.visible-recheck-ticks", 40).validateType(Integer.class)
+                    .validate(val -> val >= 1, "Must be >= 1! Provided: %s").get();
+            entityCullingHiddenTicks = new Setting<>(config, "entity-culling.hidden-recheck-ticks", 5).validateType(Integer.class)
+                    .validate(val -> val >= 1, "Must be >= 1! Provided: %s").get();
             entityCullingMinDistance = ((Number) new Setting<Object>(config, "entity-culling.min-distance", 4.0).validateType(Number.class).get()).doubleValue();
             parallelSensors = new Setting<>(config, "performance.mobs.parallel-sensors.enabled", false).validateType(Boolean.class).get();
             parallelSensorThreads = new Setting<>(config, "performance.mobs.parallel-sensors.threads", 0).validateType(Integer.class)
@@ -585,6 +591,10 @@ public class ConfigManager {
               players-only: false
               # Never hide entities closer than this many blocks.
               min-distance: 4.0
+              # How long a line-of-sight result is reused. Visible results can be reused longer (a late hide is
+              # harmless); hidden results are rechecked quickly so entities appear soon after coming into view.
+              visible-recheck-ticks: 40
+              hidden-recheck-ticks: 5
 
             # Parallel world ticking (opt-in, experimental): every world (overworld, nether, end, others) ticks on its
             # own thread at the same time, so a tick costs about as much as the busiest world instead of all worlds

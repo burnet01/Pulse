@@ -47,6 +47,26 @@ public final class EntityCulling {
         if (!(viewer.level() instanceof ServerLevel level) || entity.level() != level) {
             return false;
         }
+        // Results are cached per entity (an entity is handled by one tracker thread at a time): visible for a while,
+        // hidden only briefly so entities appear quickly when they come into view.
+        final int now = net.minecraft.server.MinecraftServer.currentTick;
+        it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap cache = entity.pulse$cullCache;
+        if (cache == null) {
+            cache = entity.pulse$cullCache = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+        } else if (cache.size() > 512) {
+            cache.clear();
+        }
+        final int cached = cache.get(viewer.getId());
+        if (cached != 0 && now < Math.abs(cached)) {
+            return cached < 0;
+        }
+        final boolean culled = computeCulled(level, ex, ey, ez, box, cx, cy, cz);
+        cache.put(viewer.getId(), culled ? -(now + ConfigManager.entityCullingHiddenTicks) : now + ConfigManager.entityCullingVisibleTicks);
+        return culled;
+    }
+
+    private static boolean computeCulled(final ServerLevel level, final double ex, final double ey, final double ez, final AABB box,
+                                         final double cx, final double cy, final double cz) {
         // Visible if any ray reaches the entity: top, centre, bottom, then the four (slightly enlarged) side corners.
         final double top = box.maxY - 0.05;
         final double bottom = box.minY + 0.05;
