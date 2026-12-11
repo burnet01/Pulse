@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 13:34:24 -0600
+Subject: [PATCH] Cheap player alive checks
+
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index dac2253ea9f6a7aa4fe7bcec18ea975e32421b27..05578371f36705acf5f7a613595de5347c87c21a 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -841,6 +841,17 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+     // Pulse start - Throttle player waypoint updates
+     public boolean pulse$waypointDirty;
++    // Pulse start - Cheap player alive checks
++    // The real (unscaled) health lives on the CraftPlayer; isAlive() is called for every player by targeting,
++    // activation and selectors, and each call chased the Bukkit wrapper. Mirror its sign here: LivingEntity.setHealth
++    // is the only writer of the real health, and setMaxHealth only lowers it to a positive cap.
++    public boolean pulse$healthPositive = true;
++
++    @Override
++    protected boolean pulse$hasHealth() {
++        return dev.pulsemc.pulse.ConfigManager.cheapEntityChecks ? this.pulse$healthPositive : super.pulse$hasHealth();
++    }
++    // Pulse end - Cheap player alive checks
+ 
+     private void pulse$flushWaypoints() {
+         if (!this.pulse$waypointDirty || !dev.pulsemc.pulse.ConfigManager.locatorBar || this.isRemoved() || this.connection == null
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index e9cb350b77db63e01ec10e0cbf7a2399df768682..9d4f34d8e37ecd65aa978928bab0f8d68841455a 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -1452,6 +1452,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+             } else {
+                 player.setRealHealth(health);
+             }
++            ((ServerPlayer) this).pulse$healthPositive = player.getHealth() > 0.0D; // Pulse - Cheap player alive checks
+ 
+             player.updateScaledHealth(false);
+             return;
+@@ -2289,7 +2290,12 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+ 
+     @Override
+     public boolean isAlive() {
+-        return !this.isRemoved() && this.getHealth() > 0.0F && !this.dead; // Paper - Check this.dead
++        return !this.isRemoved() && this.pulse$hasHealth() && !this.dead; // Paper - Check this.dead // Pulse - Cheap player alive checks
++    }
++
++    // Pulse start - Cheap player alive checks
++    protected boolean pulse$hasHealth() {
++        return this.getHealth() > 0.0F;
+     }
+ 
+     public boolean isLookingAtMe(LivingEntity entity, double tolerance, boolean scaleByDistance, boolean visual, double... yValues) {

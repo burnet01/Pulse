@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 13:35:36 -0600
+Subject: [PATCH] Idle player inventory sync
+
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 29984eb71b1f54900de1c43c52dd3960804fcfaa..3a9991a5aa3b4b3826e16a1eb5c3152f88d0650a 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -736,7 +736,9 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         }
+ 
+         // Paper start - Configurable container update tick rate
+-        if (--this.containerUpdateDelay <= 0) {
++        // Pulse - Idle player fast path: an idle player's own inventory is diffed only on its check ticks (clicks
++        // synchronize themselves), instead of comparing every slot every tick.
++        if (--this.containerUpdateDelay <= 0 && (this.containerMenu != this.inventoryMenu || !this.pulse$idleTick())) {
+             this.containerMenu.broadcastChanges();
+             // Broadcast equipment and crafting slots when the player is in a container, fixes MC-297508
+             if (this.containerMenu != this.inventoryMenu) {

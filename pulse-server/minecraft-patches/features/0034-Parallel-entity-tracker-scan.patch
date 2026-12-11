@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 13:37:27 -0600
+Subject: [PATCH] Parallel entity tracker scan
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index b4ba29ab7a8799e534df4e9086408b7bb5293d9a..7f7722982c5247ee5746736cb4a65603e8e52efd 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1071,12 +1071,14 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.entity.Entity> trackerEntities = entityLookup.trackerEntities;
+         final Entity[] trackerEntitiesRaw = trackerEntities.getRawDataUnchecked();
++        final boolean pulseParallel = this.pulse$parallelScan(trackerEntitiesRaw, trackerEntities.size()); // Pulse - Parallel entity tracker scan
+         for (int i = 0, len = trackerEntities.size(); i < len; ++i) {
+             final Entity entity = trackerEntitiesRaw[i];
+             final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
+             if (tracker == null) {
+                 continue;
+             }
++            if (!pulseParallel || tracker.pulse$needsTick) // Pulse - Parallel entity tracker scan
+             ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$tick(((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkData().nearbyPlayers);
+             if (((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$hasPlayers()
+                 || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkStatus().isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
+@@ -1086,6 +1088,74 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+     // Paper end - optimise entity tracker
+ 
++    // Pulse start - Parallel entity tracker scan
++    // Checking every tracked entity against every nearby player is the bulk of the tracker, and almost every pair is
++    // unchanged from the last tick. Worker threads run that read-only check while the main thread waits (nothing else
++    // mutates entities or players meanwhile); only trackers with an actual add/remove run the normal update on the
++    // main thread, so events, visibility API checks and packets stay single-threaded.
++    private static java.util.concurrent.ExecutorService pulseTrackerPool;
++    private static int pulseTrackerPoolSize;
++
++    private boolean pulse$parallelScan(final Entity[] entities, final int len) {
++        final int threads = dev.pulsemc.pulse.ConfigManager.trackerThreads;
++        if (threads <= 1 || len < 128 || !dev.pulsemc.pulse.ConfigManager.cheapEntityChecks) {
++            return false;
++        }
++        if (pulseTrackerPool == null || pulseTrackerPoolSize != threads) {
++            if (pulseTrackerPool != null) {
++                pulseTrackerPool.shutdown();
++            }
++            final java.util.concurrent.atomic.AtomicInteger id = new java.util.concurrent.atomic.AtomicInteger();
++            pulseTrackerPool = java.util.concurrent.Executors.newFixedThreadPool(threads - 1, r -> {
++                final Thread thread = new Thread(r, "Pulse Tracker Worker #" + id.incrementAndGet());
++                thread.setDaemon(true);
++                thread.setPriority(Thread.NORM_PRIORITY + 1);
++                return thread;
++            });
++            pulseTrackerPoolSize = threads;
++        }
++        final int slices = threads * 4;
++        final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger();
++        final Runnable work = () -> {
++            int slice;
++            while ((slice = next.getAndIncrement()) < slices) {
++                final int to = (int) ((long) (slice + 1) * len / slices);
++                for (int i = (int) ((long) slice * len / slices); i < to; ++i) {
++                    final Entity entity = entities[i];
++                    final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
++                    if (tracker != null) {
++                        try {
++                            tracker.pulse$needsTick = tracker.pulse$scan(((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkData().nearbyPlayers);
++                        } catch (final Throwable throwable) {
++                            tracker.pulse$needsTick = true; // fall back to the normal update
++                        }
++                    }
++                }
++            }
++        };
++        final java.util.concurrent.Future<?>[] futures = new java.util.concurrent.Future<?>[threads - 1];
++        for (int i = 0; i < futures.length; ++i) {
++            futures[i] = pulseTrackerPool.submit(work);
++        }
++        work.run();
++        for (final java.util.concurrent.Future<?> future : futures) {
++            try {
++                future.get();
++            } catch (final Exception exception) {
++                // Pending slices were finished by the main thread above; a failure only means the full update runs.
++                for (int i = 0; i < len; ++i) {
++                    final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entities[i]).moonrise$getTrackedEntity();
++                    if (tracker != null) {
++                        tracker.pulse$needsTick = true;
++                    }
++                }
++                return true;
++            }
++        }
++        return true;
++    }
++    // Pulse end - Parallel entity tracker scan
++
+     protected void tick() {
+         // Paper start - optimise entity tracker
+         if (true) {
+@@ -1300,6 +1370,61 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         }
+         // Pulse end - Tracker seen bits
+ 
++        // Pulse start - Parallel entity tracker scan
++        boolean pulse$needsTick;
++
++        // Read-only: whether moonrise$tick would change anything. Runs on tracker workers while the main thread waits.
++        boolean pulse$scan(final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk chunk) {
++            if (chunk == null) {
++                return true;
++            }
++            final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> players = chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.VIEW_DISTANCE);
++            if (players == null || this.lastChunkUpdate != chunk.getUpdateCount() || this.lastTrackedChunk != chunk) {
++                return true;
++            }
++            final int pulseInterval = dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval;
++            final double mdx = this.entity.getX() - this.pulse$lastFullX;
++            final double mdz = this.entity.getZ() - this.pulse$lastFullZ;
++            if (pulseInterval > 1 && mdx * mdx + mdz * mdz < 4.0 && (net.minecraft.server.MinecraftServer.currentTick + this.entity.getId()) % pulseInterval != 0) {
++                return false; // throttled: moonrise$tick would return early as well
++            }
++            final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
++            for (int i = 0, len = players.size(); i < len; ++i) {
++                if (this.pulse$pairChanges(playersRaw[i])) {
++                    return true;
++                }
++            }
++            // Same bookkeeping as a full pass that changed nothing.
++            this.pulse$lastFullX = this.entity.getX();
++            this.pulse$lastFullZ = this.entity.getZ();
++            return false;
++        }
++
++        // Mirrors updatePlayer without side effects: true if it would add or remove the pair.
++        private boolean pulse$pairChanges(final ServerPlayer player) {
++            if (this.entity.pulseIsVirtual() && !this.entity.pulseVirtualViewers.contains(player.getUUID())) {
++                return false;
++            }
++            if (player == this.entity) {
++                return false;
++            }
++            final double dx = player.getX() - this.entity.getX();
++            final double dz = player.getZ() - this.entity.getZ();
++            final double d = Math.min(this.getEffectiveRange(), ChunkMap.this.getPlayerViewDistance(player) * 16);
++            boolean flag = dx * dx + dz * dz <= d * d;
++            if (flag && level.paperConfig().entities.trackingRangeY.enabled) {
++                final double rangeY = level.paperConfig().entities.trackingRangeY.get(this.entity, -1);
++                if (rangeY != -1) {
++                    final double dy = player.getY() - this.entity.getY();
++                    flag = dy * dy <= rangeY * rangeY;
++                }
++            }
++            flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z);
++            final boolean seen = this.pulse$maybeSeen(player) && this.seenBy.contains(player.connection);
++            return flag != seen;
++        }
++        // Pulse end - Parallel entity tracker scan
++
+         // Paper start - optimise entity tracker
+         private long lastChunkUpdate = -1L;
+         private ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk lastTrackedChunk;

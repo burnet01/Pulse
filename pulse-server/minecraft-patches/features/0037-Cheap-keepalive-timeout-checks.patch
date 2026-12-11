@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 13:40:05 -0600
+Subject: [PATCH] Cheap keepalive timeout checks
+
+
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index 87419aa5553ba6d3fde034543321bc0e3235f2a3..db309690499a007379b05f655c89df69cd67cf48 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -318,7 +318,9 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+                 this.send(new ClientboundKeepAlivePacket(pka.challengeId()));
+             }
+ 
+-            io.papermc.paper.util.KeepAlive.PendingKeepAlive oldest = this.keepAlive.pendingKeepAlives.peek();
++            // Pulse - Cheap keepalive timeout checks: the timeout is measured in seconds, so polling the concurrent
++            // queue once every 16 ticks (staggered per connection) is enough.
++            io.papermc.paper.util.KeepAlive.PendingKeepAlive oldest = dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && ((net.minecraft.server.MinecraftServer.currentTick + System.identityHashCode(this)) & 15) != 0 ? null : this.keepAlive.pendingKeepAlives.peek();
+             if (oldest != null && (currTime - oldest.txTimeNS()) > java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(KEEPALIVE_LIMIT)) {
+                 LOGGER.info("{} was kicked due to keepalive timeout!", this.playerProfile().name());
+                 this.disconnect(TIMEOUT_DISCONNECTION_MESSAGE, io.papermc.paper.connection.DisconnectionReason.TIMEOUT); // Paper - kick event cause

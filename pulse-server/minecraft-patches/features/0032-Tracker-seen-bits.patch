@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 13:35:16 -0600
+Subject: [PATCH] Tracker seen bits
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 09a6b875fb730d08f7a22210bba77ab082002009..b4ba29ab7a8799e534df4e9086408b7bb5293d9a 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1231,12 +1231,74 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         }
+     }
+ 
++    // Pulse start - Tracker seen bits
++    private static final long[] PULSE_NO_BITS = new long[0];
++    static ServerPlayer[] PULSE_SLOT_OWNERS = new ServerPlayer[128];
++    private static final it.unimi.dsi.fastutil.ints.IntArrayList PULSE_FREE_SLOTS = new it.unimi.dsi.fastutil.ints.IntArrayList();
++    private static int pulseNextSlot;
++
++    static int pulse$slotOf(final ServerPlayer player) {
++        int slot = player.pulse$trackerSlot;
++        if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
++            return slot;
++        }
++        slot = PULSE_FREE_SLOTS.isEmpty() ? pulseNextSlot++ : PULSE_FREE_SLOTS.popInt();
++        if (slot >= PULSE_SLOT_OWNERS.length) {
++            PULSE_SLOT_OWNERS = java.util.Arrays.copyOf(PULSE_SLOT_OWNERS, PULSE_SLOT_OWNERS.length * 2);
++        }
++        PULSE_SLOT_OWNERS[slot] = player;
++        player.pulse$trackerSlot = slot;
++        return slot;
++    }
++
++    // Called once the player has been removed from every tracker (disconnect).
++    public static void pulse$releaseSlot(final ServerPlayer player) {
++        final int slot = player.pulse$trackerSlot;
++        if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
++            PULSE_SLOT_OWNERS[slot] = null;
++            PULSE_FREE_SLOTS.add(slot);
++        }
++        player.pulse$trackerSlot = -1;
++    }
++    // Pulse end - Tracker seen bits
++
+     public class TrackedEntity implements ServerEntity.Synchronizer, ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity { // Paper - optimise entity tracker
+         public final ServerEntity serverEntity;
+         final Entity entity;
+         private final int range;
+         SectionPos lastSectionPos;
+         public final Set<ServerPlayerConnection> seenBy = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<>(); // Paper - Perf: optimise map impl
++        // Pulse start - Tracker seen bits
++        // A bit per player slot, set whenever a player is added to seenBy (a superset of seenBy for live slot owners).
++        // Out-of-range players are most pairs in a spread-out server; a clear bit proves the pair is not tracked, so
++        // the set lookup (a cache miss on the connection's identity hash) is skipped.
++        private long[] pulse$seen = PULSE_NO_BITS;
++
++        private boolean pulse$maybeSeen(final ServerPlayer player) {
++            final int slot = player.pulse$trackerSlot;
++            if (slot < 0 || PULSE_SLOT_OWNERS[slot] != player) {
++                return true;
++            }
++            final int word = slot >>> 6;
++            return word < this.pulse$seen.length && (this.pulse$seen[word] & (1L << slot)) != 0L;
++        }
++
++        private void pulse$markSeen(final ServerPlayer player) {
++            final int slot = pulse$slotOf(player);
++            final int word = slot >>> 6;
++            if (word >= this.pulse$seen.length) {
++                this.pulse$seen = java.util.Arrays.copyOf(this.pulse$seen, Math.max(word + 1, this.pulse$seen.length * 2));
++            }
++            this.pulse$seen[word] |= 1L << slot;
++        }
++
++        private void pulse$clearSeen(final ServerPlayer player) {
++            final int slot = player.pulse$trackerSlot;
++            if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player && (slot >>> 6) < this.pulse$seen.length) {
++                this.pulse$seen[slot >>> 6] &= ~(1L << slot);
++            }
++        }
++        // Pulse end - Tracker seen bits
+ 
+         // Paper start - optimise entity tracker
+         private long lastChunkUpdate = -1L;
+@@ -1389,6 +1451,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         public void removePlayer(ServerPlayer player) {
+             org.spigotmc.AsyncCatcher.catchOp("player tracker clear"); // Spigot
++            this.pulse$clearSeen(player); // Pulse - Tracker seen bits
+             if (this.seenBy.remove(player.connection)) {
+                 this.serverEntity.removePairing(player);
+                 if (this.seenBy.isEmpty()) {
+@@ -1428,7 +1491,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 // CraftBukkit start - respect vanish API
+                 // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
+                 // so an already tracked pair only needs the visibility check when it is first added.
+-                if (flag && dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.seenBy.contains(player.connection)) {
++                if (flag && dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.pulse$maybeSeen(player) && this.seenBy.contains(player.connection)) {
+                     // Pulse - Skip redundant tracker set operations: already visible and already paired.
+                     return;
+                 }
+@@ -1437,6 +1500,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 }
+                 // CraftBukkit end
+                 if (flag) {
++                    this.pulse$markSeen(player); // Pulse - Tracker seen bits (always, so toggling the setting stays safe)
+                     if (this.seenBy.add(player.connection)) {
+                         // Paper start - entity tracking events
+                         if (io.papermc.paper.event.player.PlayerTrackEntityEvent.getHandlerList().getRegisteredListeners().length == 0 || new io.papermc.paper.event.player.PlayerTrackEntityEvent(player.getBukkitEntity(), this.entity.getBukkitEntity()).callEvent()) {
+@@ -1450,7 +1514,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                         // Paper end - entity tracking events
+                         this.serverEntity.onPlayerAdd(); // Paper - fix desync when a player is added to the tracker
+                     }
+-                } else if (!this.seenBy.isEmpty()) { // Pulse - Skip redundant tracker set operations
++                } else if (!this.seenBy.isEmpty() && (!dev.pulsemc.pulse.ConfigManager.cheapEntityChecks || this.pulse$maybeSeen(player))) { // Pulse - Skip redundant tracker set operations // Pulse - Tracker seen bits
+                     this.removePlayer(player);
+                 }
+             }
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 05578371f36705acf5f7a613595de5347c87c21a..29984eb71b1f54900de1c43c52dd3960804fcfaa 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -846,6 +846,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     // activation and selectors, and each call chased the Bukkit wrapper. Mirror its sign here: LivingEntity.setHealth
+     // is the only writer of the real health, and setMaxHealth only lowers it to a positive cap.
+     public boolean pulse$healthPositive = true;
++    public int pulse$trackerSlot = -1; // Pulse - Tracker seen bits
+ 
+     @Override
+     protected boolean pulse$hasHealth() {
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 02876df74cb6f16cf1b6abf8ae2a02abae0e362a..68a6f2fab6e35e02484241bde762b998f660b245 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -498,6 +498,7 @@ public abstract class PlayerList {
+ 
+         serverLevel.removePlayerImmediately(player, Entity.RemovalReason.UNLOADED_WITH_PLAYER);
+         player.retireScheduler(); // Paper - Folia schedulers
++        net.minecraft.server.level.ChunkMap.pulse$releaseSlot(player); // Pulse - Tracker seen bits
+         player.getAdvancements().stopListening();
+         this.players.remove(player);
+         this.playersByName.remove(player.getScoreboardName().toLowerCase(java.util.Locale.ROOT)); // Spigot
