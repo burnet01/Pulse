@@ -80,6 +80,7 @@ public class ConfigManager {
     public static boolean sleepIdleBlockEntities = true;
     public static boolean asyncPlayerSaves = true;
     public static volatile boolean parallelWorldTicking = false;
+    public static boolean parallelWorldPlayerTicks = false;
     public static boolean asyncPathfinding = true;
     public static boolean parallelSensors = false;
     public static int parallelSensorThreads = 0;
@@ -392,6 +393,9 @@ public class ConfigManager {
             asyncPathThreads = new Setting<>(config, "performance.mobs.async-pathfinding.threads", 0).validateType(Integer.class)
                     .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
             parallelWorldTicking = new Setting<>(config, "parallel-world-ticking.enabled", false).validateType(Boolean.class).get();
+            parallelWorldPlayerTicks = new Setting<>(config, "parallel-world-ticking.player-ticks", false)
+                    .validateType(Boolean.class)
+                    .get();
             parallelWorldThreads = new Setting<>(config, "parallel-world-ticking.threads", 0).validateType(Integer.class)
                     .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
             asyncPlayerSaves = new Setting<>(config, "performance.players.async-data-saves", true)
@@ -639,6 +643,8 @@ public class ConfigManager {
             # between worlds without thread safety can misbehave: test your plugins before enabling on a live server.
             parallel-world-ticking:
               enabled: false
+              # Tick established players on their world's worker. Plugin calls can run on different world threads.
+              player-ticks: false
               # Max worlds ticking at once. 0 = one thread per world.
               threads: 0
 

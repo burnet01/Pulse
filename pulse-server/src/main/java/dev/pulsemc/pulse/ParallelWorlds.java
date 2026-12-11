@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -29,7 +30,7 @@ import net.minecraft.server.network.ServerGamePacketListenerImpl;
  *       teleports from world events) is queued and runs on the main thread right after all worlds finished.</li>
  *   <li>A player's network buffer is only used by the thread of the world that player is in; any other thread
  *       sends through the thread-safe direct path.</li>
- *   <li>Everything outside the world ticks (packets, the Bukkit scheduler, joins and quits, autosave) stays on
+ *   <li>Packet processing, the Bukkit scheduler, joins and quits, and autosave stay on
  *       the main thread, before or after the parallel phase.</li>
  * </ul>
  * Plugins that share data between worlds without synchronization can still misbehave, which is why this is opt-in.
@@ -37,6 +38,7 @@ import net.minecraft.server.network.ServerGamePacketListenerImpl;
 public final class ParallelWorlds {
 
     private static volatile boolean phase;
+    private static volatile boolean playerPhase;
     private static final ConcurrentLinkedQueue<Runnable> DEFERRED = new ConcurrentLinkedQueue<>();
     private static final Map<ServerLevel, ExecutorService> EXECUTORS = new ConcurrentHashMap<>();
     private static Semaphore permits;
@@ -47,6 +49,10 @@ public final class ParallelWorlds {
     /** True while worlds are ticking in parallel. */
     public static boolean inParallelPhase() {
         return phase;
+    }
+
+    public static boolean inParallelPlayerPhase() {
+        return playerPhase;
     }
 
     /** Whether a move from one world to another must be deferred until all worlds finished ticking. */
@@ -80,6 +86,35 @@ public final class ParallelWorlds {
 
     /** Ticks all worlds in parallel and waits for them; then runs deferred cross-world actions on the main thread. */
     public static void tickLevels(final List<ServerLevel> levels, final BooleanSupplier hasTimeLeft) throws Throwable {
+        runOnLevels(levels, level -> level.tick(hasTimeLeft));
+    }
+
+    public static void tickPlayers(final List<ServerLevel> levels) throws Throwable {
+        final List<ServerLevel> occupiedLevels = new ArrayList<>(levels.size());
+        for (final ServerLevel level : levels) {
+            if (!level.players().isEmpty()) {
+                occupiedLevels.add(level);
+            }
+        }
+        if (occupiedLevels.size() < 2) {
+            return;
+        }
+        playerPhase = true;
+        try {
+            runOnLevels(occupiedLevels, level -> {
+                for (final ServerPlayer player : List.copyOf(level.players())) {
+                    final ServerGamePacketListenerImpl connection = player.connection;
+                    if (player.level() == level && connection != null && connection.player == player) {
+                        connection.pulse$tickPlayerOnWorldThread();
+                    }
+                }
+            });
+        } finally {
+            playerPhase = false;
+        }
+    }
+
+    private static void runOnLevels(final List<ServerLevel> levels, final Consumer<ServerLevel> action) throws Throwable {
         final int wanted = ConfigManager.parallelWorldThreads <= 0 ? levels.size() : ConfigManager.parallelWorldThreads;
         if (permits == null || permitCount != wanted) {
             permitCount = wanted;
@@ -94,7 +129,7 @@ public final class ParallelWorlds {
                     semaphore.acquireUninterruptibly();
                     level.pulse$tickThread = Thread.currentThread();
                     try {
-                        level.tick(hasTimeLeft);
+                        action.accept(level);
                     } finally {
                         semaphore.release();
                     }
@@ -117,10 +152,10 @@ public final class ParallelWorlds {
         } finally {
             phase = false;
         }
-        Runnable action;
-        while ((action = DEFERRED.poll()) != null) {
+        Runnable deferred;
+        while ((deferred = DEFERRED.poll()) != null) {
             try {
-                action.run();
+                deferred.run();
             } catch (final Throwable throwable) {
                 MinecraftServer.LOGGER.error("Deferred cross-world action failed", throwable);
             }
