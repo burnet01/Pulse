@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:00:50 -0600
+Subject: [PATCH] Skip entity section updates for movement within a section
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+index 2d24d03bbdb5ee0d862cbfff2219f58afffafe12..77053c3bb04b8317ded5cbec07f45781dcedaf09 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/EntityLookup.java
+@@ -957,6 +957,7 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+     protected final class EntityCallback implements EntityInLevelCallback {
+ 
+         public final Entity entity;
++        private BlockPos pulse$lastCheckedBlock;
+ 
+         public EntityCallback(final Entity entity) {
+             this.entity = entity;
+@@ -965,8 +966,21 @@ public abstract class EntityLookup implements LevelEntityGetter<Entity> {
+         @Override
+         public void onMove() {
+             final Entity entity = this.entity;
++            final boolean skipSameSection = dev.pulsemc.pulse.ConfigManager.skipSameSectionMoveChecks;
++            final BlockPos block = skipSameSection ? entity.blockPosition() : null;
++            final BlockPos previous = this.pulse$lastCheckedBlock;
++            // Integer block positions stay identical until an entity crosses a block boundary.
++            if (block != null && previous != null && (block == previous
++                || (block.getX() >> 4) == (previous.getX() >> 4)
++                    && (block.getY() >> 4) == (previous.getY() >> 4)
++                    && (block.getZ() >> 4) == (previous.getZ() >> 4))) {
++                EntityLookup.this.checkThread(entity, "Cannot move entity off-main");
++                this.pulse$lastCheckedBlock = block;
++                return;
++            }
+             final Visibility oldVisibility = getEntityStatus(entity);
+-            final ChunkEntitySlices newSlices = EntityLookup.this.moveEntity(this.entity);
++            final ChunkEntitySlices newSlices = EntityLookup.this.moveEntity(entity);
++            this.pulse$lastCheckedBlock = block;
+             if (newSlices == null) {
+                 // no new section, so didn't change sections
+                 return;
