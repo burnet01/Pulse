@@ -70,6 +70,10 @@ public class ConfigManager {
     public static boolean tntMerge = true;
     public static int pickupInterval = 2;
     public static boolean playerFootsteps = true;
+    public static boolean leafDecay = true;
+    // min-delay, max-delay, spawn-count, max-nearby-entities, required-player-range, spawn-range; -1 = keep the spawner's own
+    public static int[] spawnerValues = {-1, -1, -1, -1, -1, -1};
+    public static int spawnerGeneration;
     public static int farTrackDistance = 32;
     public static int farTrackInterval = 3;
     public static boolean mobFootsteps = true;
@@ -266,6 +270,19 @@ public class ConfigManager {
             farTrackInterval = new Setting<>(config, "performance.tracker.far-player-interval", 3)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Far player interval must be >= 1! Provided: %s")
+                    .get();
+            final String[] spawnerKeys = {"min-delay", "max-delay", "spawn-count", "max-nearby-entities", "required-player-range", "spawn-range"};
+            final int[] newSpawnerValues = new int[spawnerKeys.length];
+            for (int i = 0; i < spawnerKeys.length; ++i) {
+                newSpawnerValues[i] = new Setting<>(config, "spawners." + spawnerKeys[i], -1)
+                        .validateType(Integer.class)
+                        .validate(val -> val >= -1, "Spawner values must be >= -1! Provided: %s")
+                        .get();
+            }
+            spawnerValues = newSpawnerValues;
+            ++spawnerGeneration;
+            leafDecay = new Setting<>(config, "performance.chunks.leaf-decay", true)
+                    .validateType(Boolean.class)
                     .get();
             playerFootsteps = new Setting<>(config, "performance.players.footstep-sounds", true)
                     .validateType(Boolean.class)
@@ -468,6 +485,17 @@ public class ConfigManager {
               # Show a countdown bossbar while SOTW is active.
               bossbar: true
 
+            # Global spawner values, applied to every mob spawner. -1 = keep each spawner's own value (vanilla:
+            # min-delay 200, max-delay 800 ticks, spawn-count 4, max-nearby-entities 6, required-player-range 16,
+            # spawn-range 4). Spawners keep the values after they are applied; reloading re-applies changed ones.
+            spawners:
+              min-delay: -1
+              max-delay: -1
+              spawn-count: -1
+              max-nearby-entities: -1
+              required-player-range: -1
+              spawn-range: -1
+
             # Advancements
             advancements:
               # false = the server has no advancements at all: none are loaded, no criteria are checked, nothing is
@@ -545,6 +573,8 @@ public class ConfigManager {
                 # many chunks of a player, instead of the whole simulation distance. Entities, redstone/block ticks
                 # and lightning still run everywhere in simulation distance. 0 = vanilla (whole simulation distance).
                 random-tick-range: 4
+                # Leaves left without logs decay over time. false = leaves never decay (common on factions servers).
+                leaf-decay: true
 
               # Mob AI, for factions/HCF/SMP servers that run without mob AI.
               mobs:

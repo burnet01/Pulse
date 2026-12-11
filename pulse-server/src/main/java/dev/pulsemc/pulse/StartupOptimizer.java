@@ -68,6 +68,9 @@ public final class StartupOptimizer {
     // Paper world defaults (config/paper-world-defaults.yml). Values both guides agree on, or the conservative one.
     private static final List<Tweak> PAPER_WORLD = List.of(
         new Tweak("chunks.prevent-moving-into-unloaded-chunks", "false", true),
+        new Tweak("entities.behavior.disable-chest-cat-detection", "false", true),
+        new Tweak("entities.spawning.non-player-arrow-despawn-rate", "default", 60),
+        new Tweak("entities.spawning.creative-arrow-despawn-rate", "default", 60),
         new Tweak("chunks.entity-per-chunk-save-limit.arrow", "-1", 16),
         new Tweak("chunks.entity-per-chunk-save-limit.ender_pearl", "-1", 8),
         new Tweak("chunks.entity-per-chunk-save-limit.experience_orb", "-1", 16),
@@ -149,6 +152,19 @@ public final class StartupOptimizer {
         }
     }
 
+    private static boolean behindProxy() {
+        try {
+            final File spigot = new File("spigot.yml");
+            if (spigot.exists() && YamlConfiguration.loadConfiguration(spigot).getBoolean("settings.bungeecord", false)) {
+                return true;
+            }
+            final File paperGlobal = new File("config", "paper-global.yml");
+            return paperGlobal.exists() && YamlConfiguration.loadConfiguration(paperGlobal).getBoolean("proxies.velocity.enabled", false);
+        } catch (final Throwable ignored) {
+            return false;
+        }
+    }
+
     private static File fileOption(final OptionSet options, final String name, final String fallback) {
         try {
             if (options != null) {
@@ -183,6 +199,17 @@ public final class StartupOptimizer {
             if (current == null || current.trim().equals(tweak.vanilla())) {
                 props.setProperty(tweak.key(), String.valueOf(tweak.tuned()));
                 changed.add(tweak.key() + "=" + tweak.tuned());
+                dirty = true;
+            }
+        }
+        // Compression costs CPU per packet. Standalone: compress fewer small packets (512). Behind a proxy the proxy
+        // compresses for the client, so the backend link should not compress at all (-1).
+        if (done.add("server.properties:network-compression-threshold")) {
+            final String current = props.getProperty("network-compression-threshold");
+            if (current == null || current.trim().equals("256")) {
+                final String tuned = behindProxy() ? "-1" : "512";
+                props.setProperty("network-compression-threshold", tuned);
+                changed.add("network-compression-threshold=" + tuned);
                 dirty = true;
             }
         }
