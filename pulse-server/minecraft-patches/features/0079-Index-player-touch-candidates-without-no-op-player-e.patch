@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:40:35 -0600
+Subject: [PATCH] Index player touch candidates without no-op player entries
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
+index 2dfd412344a0e57f25a08d9c65656a13113baa4e..2aa7eca459b4a531bce405e96d2051982f7194af 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/ChunkEntitySlices.java
+@@ -14,11 +14,13 @@ import net.minecraft.nbt.NbtUtils;
+ import net.minecraft.nbt.Tag;
+ import net.minecraft.server.level.FullChunkStatus;
+ import net.minecraft.server.level.ServerLevel;
++import net.minecraft.server.level.ServerPlayer;
+ import net.minecraft.util.Mth;
+ import net.minecraft.util.ProblemReporter;
+ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.entity.EntitySpawnReason;
+ import net.minecraft.world.entity.EntityType;
++import net.minecraft.world.entity.player.Player;
+ import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
+ import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+ import net.minecraft.world.level.ChunkPos;
+@@ -49,6 +51,7 @@ public final class ChunkEntitySlices {
+ 
+     private final EntityCollectionBySection allEntities;
+     private final EntityCollectionBySection hardCollidingEntities;
++    private EntityCollectionBySection pulse$touchCandidates;
+     private final Reference2ObjectOpenHashMap<Class<? extends Entity>, EntityCollectionBySection> entitiesByClass;
+     private final Reference2ObjectOpenHashMap<EntityType<?>, EntityCollectionBySection> entitiesByType;
+     private final EntityList entities = new EntityList();
+@@ -265,6 +268,9 @@ public final class ChunkEntitySlices {
+         final int sectionIndex = chunkSection - this.minSection;
+ 
+         this.allEntities.addEntity(entity, sectionIndex);
++        if (this.pulse$touchCandidates != null && entity.getClass() != ServerPlayer.class) {
++            this.pulse$touchCandidates.addEntity(entity, sectionIndex);
++        }
+ 
+         if (((ChunkSystemEntity)entity).moonrise$isHardColliding()) {
+             this.hardCollidingEntities.addEntity(entity, sectionIndex);
+@@ -299,6 +305,9 @@ public final class ChunkEntitySlices {
+         final int sectionIndex = chunkSection - this.minSection;
+ 
+         this.allEntities.removeEntity(entity, sectionIndex);
++        if (this.pulse$touchCandidates != null && entity.getClass() != ServerPlayer.class) {
++            this.pulse$touchCandidates.removeEntity(entity, sectionIndex);
++        }
+ 
+         if (((ChunkSystemEntity)entity).moonrise$isHardColliding()) {
+             this.hardCollidingEntities.removeEntity(entity, sectionIndex);
+@@ -324,6 +333,13 @@ public final class ChunkEntitySlices {
+     }
+ 
+     public void getEntities(final Entity except, final AABB box, final List<Entity> into, final Predicate<? super Entity> predicate) {
++        if (predicate == Player.PULSE_TOUCH_CANDIDATE) {
++            if (this.pulse$touchCandidates == null) {
++                this.pulse$touchCandidates = this.pulse$buildSectionCollection(entity -> entity != null && entity.getClass() != ServerPlayer.class);
++            }
++            this.pulse$touchCandidates.getEntities(except, box, into, predicate);
++            return;
++        }
+         this.allEntities.getEntities(except, box, into, predicate);
+     }
+ 
+@@ -354,6 +370,10 @@ public final class ChunkEntitySlices {
+     }
+ 
+     protected EntityCollectionBySection initClass(final Class<? extends Entity> clazz) {
++        return this.pulse$buildSectionCollection(clazz::isInstance);
++    }
++
++    private EntityCollectionBySection pulse$buildSectionCollection(final Predicate<Entity> indexed) {
+         final EntityCollectionBySection ret = new EntityCollectionBySection(this);
+ 
+         for (int sectionIndex = 0; sectionIndex < this.allEntities.entitiesBySection.length; ++sectionIndex) {
+@@ -367,7 +387,7 @@ public final class ChunkEntitySlices {
+             for (int i = 0, len = Math.min(storage.length, sectionEntities.size()); i < len; ++i) {
+                 final Entity entity = storage[i];
+ 
+-                if (clazz.isInstance(entity)) {
++                if (indexed.test(entity)) {
+                     ret.addEntity(entity, sectionIndex);
+                 }
+             }
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index ef948c0f02f575fb52af1cf2fca0cdb21cf5e685..e87f3c36621fab8420cd404f45f6dd1a6190455c 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -123,6 +123,9 @@ import net.minecraft.world.scores.Team;
+ import org.jspecify.annotations.Nullable;
+ 
+ public abstract class Player extends Avatar implements ContainerUser {
++    public static final Predicate<Entity> PULSE_TOUCH_CANDIDATE =
++        entity -> entity.getClass() != ServerPlayer.class && !entity.isSpectator();
++
+     public static final int MAX_HEALTH = 20;
+     public static final int SLEEP_DURATION = 100;
+     public static final int WAKE_UP_DURATION = 10;
+@@ -550,7 +553,9 @@ public abstract class Player extends Avatar implements ContainerUser {
+                 aabb = this.getBoundingBox().inflate(1.0, 0.5, 1.0);
+             }
+ 
+-            List<Entity> entities = this.level().getEntities(this, aabb);
++            List<Entity> entities = dev.pulsemc.pulse.ConfigManager.playerTouchIndex
++                ? this.level().getEntities(this, aabb, PULSE_TOUCH_CANDIDATE)
++                : this.level().getEntities(this, aabb);
+             List<Entity> list = Lists.newArrayList();
+ 
+             for (Entity entity : entities) {

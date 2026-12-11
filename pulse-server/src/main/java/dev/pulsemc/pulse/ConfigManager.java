@@ -64,6 +64,7 @@ public class ConfigManager {
     public static int hubRefreshInterval = 20;
     public static boolean reuseOutboxBatches = true;
     public static boolean reserveReusedOutboxCapacity = true;
+    public static boolean inPlacePacketFraming = false;
     public static boolean fastBroadcast = true;
     public static boolean aggregateBroadcastMetrics = true;
     public static boolean fastLocalSoundBroadcast = true;
@@ -78,6 +79,7 @@ public class ConfigManager {
     public static boolean tntMerge = true;
     public static boolean skipZeroMovement = true;
     public static int pickupInterval = 2;
+    public static boolean playerTouchIndex = true;
     public static boolean playerFootsteps = true;
     public static boolean leafDecay = true;
     public static boolean sleepIdleBlockEntities = true;
@@ -435,6 +437,9 @@ public class ConfigManager {
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Pickup interval must be >= 1! Provided: %s")
                     .get();
+            playerTouchIndex = new Setting<>(config, "performance.players.index-touch-candidates", true)
+                    .validateType(Boolean.class)
+                    .get();
             skipZeroMovement = new Setting<>(config, "performance.entities.skip-zero-movement", true).validateType(Boolean.class).get();
             tntMerge = new Setting<>(config, "performance.entities.merge-tnt", true)
                     .validateType(Boolean.class)
@@ -460,6 +465,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             reserveReusedOutboxCapacity = new Setting<>(config, "performance.network.reserve-reused-outbox-capacity", true)
+                    .validateType(Boolean.class)
+                    .get();
+            inPlacePacketFraming = new Setting<>(config, "performance.network.in-place-packet-framing", false)
                     .validateType(Boolean.class)
                     .get();
             fastBroadcast = new Setting<>(config, "performance.network.fast-entity-broadcast", true)
@@ -864,6 +872,8 @@ public class ConfigManager {
                 # Players look for items/xp/arrows to pick up every this many ticks (staggered) instead of every
                 # tick. 1 = vanilla.
                 pickup-interval: 2
+                # Omit ordinary server players from pickup scans because their touch handler is empty.
+                index-touch-candidates: true
                 # Write player data files (.dat) on a background thread. The data is still captured on the main
                 # thread; quick rejoins read the not-yet-written copy, and shutdown waits for all writes.
                 async-data-saves: true
@@ -890,6 +900,9 @@ public class ConfigManager {
                 reuse-outbox-batches: true
                 # Reserve space using the previous batch size to avoid repeated growth on the next flush.
                 reserve-reused-outbox-capacity: true
+                # Reserve space for frame headers and reuse exclusive buffers for small outgoing packets.
+                # Packet pipeline plugins must honor ByteBuf reader indexes. Off by default.
+                in-place-packet-framing: false
                 # Entity movement/rotation/metadata updates sent to every viewer skip the generic per-packet checks
                 # (classified once per broadcast) and go straight into each viewer's outbox. Same packets, same order.
                 fast-entity-broadcast: true

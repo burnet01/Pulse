@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:39:40 -0600
+Subject: [PATCH] Reuse outbound packet buffers for common frame headers
+
+
+diff --git a/net/minecraft/network/CompressionEncoder.java b/net/minecraft/network/CompressionEncoder.java
+index 1baa8daf880c5f87f1d72ecf0e1b93c7f749648d..86575e98587c801be3f5f3ed59964e857c447603 100644
+--- a/net/minecraft/network/CompressionEncoder.java
++++ b/net/minecraft/network/CompressionEncoder.java
+@@ -2,6 +2,7 @@ package net.minecraft.network;
+ 
+ import io.netty.buffer.ByteBuf;
+ import io.netty.channel.ChannelHandlerContext;
++import io.netty.channel.ChannelPromise;
+ import io.netty.handler.codec.MessageToByteEncoder;
+ import java.util.zip.Deflater;
+ 
+@@ -29,6 +30,20 @@ public class CompressionEncoder extends MessageToByteEncoder<ByteBuf> {
+         // Paper end - Use Velocity cipher
+     }
+ 
++    @Override
++    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
++        if (dev.pulsemc.pulse.ConfigManager.inPlacePacketFraming && msg instanceof ByteBuf buffer
++            && buffer.readerIndex() == PacketEncoder.PULSE_FRAME_PREFIX && buffer.refCnt() == 1 && !buffer.isReadOnly()
++            && buffer.readableBytes() < this.threshold && buffer.readableBytes() <= 8388608) {
++            final int index = buffer.readerIndex() - 1;
++            buffer.setByte(index, 0);
++            buffer.readerIndex(index);
++            ctx.write(buffer, promise);
++            return;
++        }
++        super.write(ctx, msg, promise);
++    }
++
+     @Override
+     protected void encode(ChannelHandlerContext ctx, ByteBuf encodingByteBuf, ByteBuf byteBuf) throws Exception { // Paper - Use Velocity cipher
+         int i = encodingByteBuf.readableBytes();
+diff --git a/net/minecraft/network/PacketEncoder.java b/net/minecraft/network/PacketEncoder.java
+index 546bfd09c703a2cb7cb39d6ca3e503a4ad3d79cb..48798f8cc904eb616b8145e543f94ac00b2ec56b 100644
+--- a/net/minecraft/network/PacketEncoder.java
++++ b/net/minecraft/network/PacketEncoder.java
+@@ -17,6 +17,20 @@ public class PacketEncoder<T extends PacketListener> extends MessageToByteEncode
+         this.protocolInfo = protocolInfo;
+     }
+ 
++    // One byte for the uncompressed marker and up to three for the frame length.
++    static final int PULSE_FRAME_PREFIX = Varint21LengthFieldPrepender.MAX_VARINT21_BYTES + 1;
++
++    @Override
++    protected ByteBuf allocateBuffer(ChannelHandlerContext ctx, Packet<T> packet, boolean preferDirect) throws Exception {
++        final ByteBuf buffer = super.allocateBuffer(ctx, packet, preferDirect);
++        if (dev.pulsemc.pulse.ConfigManager.inPlacePacketFraming && this.protocolInfo.id() == ConnectionProtocol.PLAY
++            && this.protocolInfo.flow() == net.minecraft.network.protocol.PacketFlow.CLIENTBOUND) {
++            buffer.ensureWritable(PULSE_FRAME_PREFIX);
++            buffer.setIndex(PULSE_FRAME_PREFIX, PULSE_FRAME_PREFIX);
++        }
++        return buffer;
++    }
++
+     static final ThreadLocal<java.util.Locale> ADVENTURE_LOCALE = ThreadLocal.withInitial(() -> null); // Paper - adventure; set player's locale
+     @Override
+     protected void encode(ChannelHandlerContext channelHandlerContext, Packet<T> packet, ByteBuf byteBuf) throws Exception {
+diff --git a/net/minecraft/network/Varint21LengthFieldPrepender.java b/net/minecraft/network/Varint21LengthFieldPrepender.java
+index 0506cba28a41dc468d133b608b7cb182d2847e88..7635008d338fe3e2aa426deecfa70942123b4656 100644
+--- a/net/minecraft/network/Varint21LengthFieldPrepender.java
++++ b/net/minecraft/network/Varint21LengthFieldPrepender.java
+@@ -2,6 +2,7 @@ package net.minecraft.network;
+ 
+ import io.netty.buffer.ByteBuf;
+ import io.netty.channel.ChannelHandlerContext;
++import io.netty.channel.ChannelPromise;
+ import io.netty.channel.ChannelHandler.Sharable;
+ import io.netty.handler.codec.EncoderException;
+ import io.netty.handler.codec.MessageToByteEncoder;
+@@ -10,6 +11,31 @@ import io.netty.handler.codec.MessageToByteEncoder;
+ public class Varint21LengthFieldPrepender extends MessageToByteEncoder<ByteBuf> {
+     public static final int MAX_VARINT21_BYTES = 3;
+ 
++    @Override
++    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
++        if (dev.pulsemc.pulse.ConfigManager.inPlacePacketFraming && msg instanceof ByteBuf buffer
++            && buffer.refCnt() == 1 && !buffer.isReadOnly()) {
++            final int reader = buffer.readerIndex();
++            if (reader == PacketEncoder.PULSE_FRAME_PREFIX || reader == PacketEncoder.PULSE_FRAME_PREFIX - 1) {
++                final int size = buffer.readableBytes();
++                final int bytes = VarInt.getByteSize(size);
++                if (bytes <= MAX_VARINT21_BYTES) {
++                    final int start = reader - bytes;
++                    int remaining = size;
++                    for (int index = start; index < reader - 1; ++index) {
++                        buffer.setByte(index, (remaining & 127) | 128);
++                        remaining >>>= 7;
++                    }
++                    buffer.setByte(reader - 1, remaining);
++                    buffer.readerIndex(start);
++                    ctx.write(buffer, promise);
++                    return;
++                }
++            }
++        }
++        super.write(ctx, msg, promise);
++    }
++
+     @Override
+     protected void encode(ChannelHandlerContext ctx, ByteBuf encoder, ByteBuf decoder) {
+         int i = encoder.readableBytes();
