@@ -76,6 +76,9 @@ public class ConfigManager {
     public static boolean asyncPlayerSaves = true;
     public static volatile boolean parallelWorldTicking = false;
     public static boolean asyncPathfinding = true;
+    public static boolean entityCulling = false;
+    public static boolean entityCullingPlayersOnly = false;
+    public static double entityCullingMinDistance = 4.0;
     public static int asyncPathThreads = 0;
     public static int parallelWorldThreads = 0;
     public static boolean lagShieldEnabled = true;
@@ -344,6 +347,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Step seconds must be >= 1! Provided: %s").get();
             lagShieldRestoreAfterSeconds = new Setting<>(config, "lag-shield.restore-after-seconds", 60).validateType(Integer.class)
                     .validate(val -> val >= 0, "Restore seconds must be >= 0! Provided: %s").get();
+            entityCulling = new Setting<>(config, "entity-culling.enabled", false).validateType(Boolean.class).get();
+            entityCullingPlayersOnly = new Setting<>(config, "entity-culling.players-only", false).validateType(Boolean.class).get();
+            entityCullingMinDistance = ((Number) new Setting<Object>(config, "entity-culling.min-distance", 4.0).validateType(Number.class).get()).doubleValue();
             asyncPathfinding = new Setting<>(config, "performance.mobs.async-pathfinding.enabled", true).validateType(Boolean.class).get();
             asyncPathThreads = new Setting<>(config, "performance.mobs.async-pathfinding.threads", 0).validateType(Integer.class)
                     .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
@@ -564,6 +570,16 @@ public class ConfigManager {
             sotw:
               # Show a countdown bossbar while SOTW is active.
               bossbar: true
+
+            # Raytrace entity culling (opt-in): entities fully hidden behind opaque blocks are not sent to a player.
+            # Blinds entity ESP / wallhacks and saves bandwidth; costs some CPU for the line-of-sight checks, so it is
+            # off by default. Entities show up within a few ticks of coming into view.
+            entity-culling:
+              enabled: false
+              # Only hide players (the usual ESP target); cheaper on mob-heavy servers.
+              players-only: false
+              # Never hide entities closer than this many blocks.
+              min-distance: 4.0
 
             # Parallel world ticking (opt-in, experimental): every world (overworld, nether, end, others) ticks on its
             # own thread at the same time, so a tick costs about as much as the busiest world instead of all worlds
