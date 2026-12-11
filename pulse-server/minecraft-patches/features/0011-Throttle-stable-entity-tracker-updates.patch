@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:50:05 -0600
+Subject: [PATCH] Throttle stable entity tracker updates
+
+Every tracked entity re-ran the full visibility check (distance, chunk
+tracked, canSee, seenBy add) against every player in view distance every
+tick: O(entities x players), O(players^2) in crowds. Hide/show API calls
+already update the tracker directly, so the full pass now only runs when the
+entity moved more than 2 blocks, the chunk's nearby-player list changed, or
+every performance.tracker.update-interval ticks (default 5, 1 = vanilla).
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 2356ae8662d30459ffebefccfd62aec38ea04ca4..12f0af9ab6e428d1469754a2ff8a6f67990be7c5 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1220,6 +1220,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         private ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk lastTrackedChunk;
+ 
+         @Override
++        private double pulse$lastFullX = Double.NaN, pulse$lastFullZ = Double.NaN; // Pulse - Throttle stable entity tracker updates
++
+         public final void moonrise$tick(final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk chunk) {
+             if (chunk == null) {
+                 this.moonrise$clearPlayers();
+@@ -1239,6 +1241,23 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             this.lastChunkUpdate = currChunkUpdate;
+             this.lastTrackedChunk = chunk;
+ 
++            // Pulse start - Throttle stable entity tracker updates
++            // Every tracked entity re-checked every player in view distance every tick (distance, chunk-tracked,
++            // canSee, seenBy add): O(entities x players) per tick, i.e. O(players^2) in crowds. Hide/show API calls
++            // update the tracker directly, so a full pass is only needed when the entity moved, the chunk's nearby
++            // player list changed, or every performance.tracker.update-interval ticks (range-edge drift).
++            final int pulseInterval = dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval;
++            if (pulseInterval > 1 && lastChunkUpdate == currChunkUpdate && lastTrackedChunk == chunk) {
++                final double mdx = this.entity.getX() - this.pulse$lastFullX;
++                final double mdz = this.entity.getZ() - this.pulse$lastFullZ;
++                if (mdx * mdx + mdz * mdz < 4.0 && (net.minecraft.server.MinecraftServer.currentTick + this.entity.getId()) % pulseInterval != 0) {
++                    return;
++                }
++            }
++            this.pulse$lastFullX = this.entity.getX();
++            this.pulse$lastFullZ = this.entity.getZ();
++            // Pulse end - Throttle stable entity tracker updates
++
+             final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
+ 
+             for (int i = 0, len = players.size(); i < len; ++i) {

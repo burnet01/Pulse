@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:51:05 -0600
+Subject: [PATCH] Aggressive performance defaults
+
+Ship Paper's existing performance options enabled. All remain configurable in
+paper-world-defaults.yml:
+- environment.optimize-explosions: true (explosion density cache; cannons)
+- hopper.ignore-occluding-blocks: true
+- tick-rates.grass-spread: 4
+- tick-rates.mob-spawner: 4 (spawn rate preserved)
+- update-pathfinding-on-block-update: false
+- armor-stands.tick / do-collision-entity-lookups: false
+- prevent-moving-into-unloaded-chunks: true
+
+diff --git a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+index d34e627f8b6711d443553af74113d096b783b36d..96b3d2d3e5d13597ba8c76ac8ffad0399b5b1ac6 100644
+--- a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
++++ b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
+@@ -149,8 +149,8 @@ public class WorldConfiguration extends ConfigurationPart {
+         public ArmorStands armorStands;
+ 
+         public class ArmorStands extends ConfigurationPart {
+-            public boolean doCollisionEntityLookups = true;
+-            public boolean tick = true;
++            public boolean doCollisionEntityLookups = false; // Pulse - Aggressive performance defaults
++            public boolean tick = false; // Pulse - Aggressive performance defaults
+         }
+ 
+         public Markers markers;
+@@ -411,7 +411,7 @@ public class WorldConfiguration extends ConfigurationPart {
+     public class Environment extends ConfigurationPart {
+         public boolean disableThunder = false;
+         public boolean disableIceAndSnow = false;
+-        public boolean optimizeExplosions = false;
++        public boolean optimizeExplosions = true; // Pulse - Aggressive performance defaults
+         public boolean disableExplosionKnockback = false;
+         public boolean generateFlatBedrock = false;
+         public FrostedIce frostedIce;
+@@ -484,7 +484,7 @@ public class WorldConfiguration extends ConfigurationPart {
+     public class Hopper extends ConfigurationPart {
+         public boolean cooldownWhenFull = true;
+         public boolean disableMoveEvent = false;
+-        public boolean ignoreOccludingBlocks = false;
++        public boolean ignoreOccludingBlocks = true; // Pulse - Aggressive performance defaults
+     }
+ 
+     public Collisions collisions;
+@@ -504,7 +504,7 @@ public class WorldConfiguration extends ConfigurationPart {
+         public AutosavePeriod autoSaveInterval = AutosavePeriod.def();
+         public int maxAutoSaveChunksPerTick = 24;
+         public int fixedChunkInhabitedTime = -1;
+-        public boolean preventMovingIntoUnloadedChunks = false;
++        public boolean preventMovingIntoUnloadedChunks = true; // Pulse - Aggressive performance defaults
+         public Duration delayChunkUnloadsBy = Duration.of("10s");
+         public Reference2IntMap<EntityType<?>> entityPerChunkSaveLimit = Util.make(new Reference2IntOpenHashMap<>(BuiltInRegistries.ENTITY_TYPE.size()), map -> {
+             map.defaultReturnValue(-1);
+@@ -533,9 +533,9 @@ public class WorldConfiguration extends ConfigurationPart {
+     public TickRates tickRates;
+ 
+     public class TickRates extends ConfigurationPart {
+-        public int grassSpread = 1;
++        public int grassSpread = 4; // Pulse - Aggressive performance defaults
+         public int containerUpdate = 1;
+-        public int mobSpawner = 1;
++        public int mobSpawner = 4; // Pulse - Aggressive performance defaults (spawn rate is preserved: delay decrements by the tick rate)
+         public int wetFarmland = 1;
+         public int dryFarmland = 1;
+         public Table<EntityType<?>, String, Integer> sensor = Util.make(HashBasedTable.create(), table -> table.put(EntityType.VILLAGER, "secondarypoisensor", 40));
+@@ -568,7 +568,7 @@ public class WorldConfiguration extends ConfigurationPart {
+     public Misc misc;
+ 
+     public class Misc extends ConfigurationPart {
+-        public boolean updatePathfindingOnBlockUpdate = true;
++        public boolean updatePathfindingOnBlockUpdate = false; // Pulse - Aggressive performance defaults
+         public boolean showSignClickCommandFailureMsgsToPlayer = false;
+         public RedstoneImplementation redstoneImplementation = RedstoneImplementation.VANILLA;
+         public AlternateCurrentUpdateOrder alternateCurrentUpdateOrder = AlternateCurrentUpdateOrder.HORIZONTAL_FIRST_OUTWARD;
