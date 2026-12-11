@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:14:09 -0600
+Subject: [PATCH] Use nearby player distances for natural spawning
+
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 802aa53395176f7160f715036bb8b861f8485415..b097cead4a3021026e435466c80dfca66b5a6529 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2835,6 +2835,33 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         }
+         return super.getNearestPlayer(x, y, z, distance, predicate);
+     }
++
++    public final double pulse$spawnPlayerDistanceSq(final double x, final double y, final double z, final boolean ignoreCreative) {
++        if (dev.pulsemc.pulse.ConfigManager.localSpawnPlayerDistance) {
++            final var nearbyPlayers = this.moonrise$getNearbyPlayers();
++            final var nearbyType = ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_REALLY_SMALL;
++            final var nearby = nearbyPlayers.getPlayersByBlock(Mth.floor(x), Mth.floor(z), nearbyType);
++            if (nearby != null) {
++                final double radius = ca.spottedleaf.moonrise.common.misc.NearbyPlayers.GENERAL_REALLY_SMALL_AREA_VIEW_DISTANCE_BLOCKS;
++                final double limitSq = radius * radius;
++                double nearest = limitSq;
++                final ServerPlayer[] players = nearby.getRawDataUnchecked();
++                for (int i = 0, size = nearby.size(); i < size; ++i) {
++                    final ServerPlayer player = players[i];
++                    final double distance = player.distanceToSqr(x, y, z);
++                    if (distance < nearest && !player.isSpectator() && (!ignoreCreative || !player.isCreative())) {
++                        nearest = distance;
++                    }
++                }
++                // Players outside this chunk map cannot be closer than its guaranteed horizontal radius.
++                if (nearest < limitSq) {
++                    return nearest;
++                }
++            }
++        }
++        final Player nearest = this.getNearestPlayer(x, y, z, -1.0, ignoreCreative);
++        return nearest == null ? Double.POSITIVE_INFINITY : nearest.distanceToSqr(x, y, z);
++    }
+     // Pulse end - Local nearest player lookups
+ 
+     public net.minecraft.world.level.entity.EntityTickList pulse$entityTickList() { return this.entityTickList; } // Pulse - Entity-centric activation
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index 9f930eb5c4c411644c362d1aa02887911b7a2aa2..fcfb2936de12ef7e9f87cde860e7fb04b6332121 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -33,7 +33,6 @@ import net.minecraft.world.entity.Mob;
+ import net.minecraft.world.entity.MobCategory;
+ import net.minecraft.world.entity.SpawnGroupData;
+ import net.minecraft.world.entity.SpawnPlacements;
+-import net.minecraft.world.entity.player.Player;
+ import net.minecraft.world.level.biome.Biome;
+ import net.minecraft.world.level.biome.MobSpawnSettings;
+ import net.minecraft.world.level.block.Blocks;
+@@ -265,9 +264,8 @@ public final class NaturalSpawner {
+                     mutableBlockPos.set(x, y, z);
+                     double d = x + 0.5;
+                     double d1 = z + 0.5;
+-                    Player nearestPlayer = level.getNearestPlayer(d, y, d1, -1.0, level.purpurConfig.mobSpawningIgnoreCreativePlayers); // Purpur - mob spawning option to ignore creative players
+-                    if (nearestPlayer != null) {
+-                        double d2 = nearestPlayer.distanceToSqr(d, y, d1);
++                    final double d2 = level.pulse$spawnPlayerDistanceSq(d, y, d1, level.purpurConfig.mobSpawningIgnoreCreativePlayers);
++                    if (d2 != Double.POSITIVE_INFINITY) {
+                         if (level.isLoadedAndInBounds(mutableBlockPos) && isRightDistanceToPlayerAndSpawnPoint(level, chunk, mutableBlockPos, d2)) { // Paper - don't load chunks for mob spawn
+                             if (spawnerData == null) {
+                                 Optional<MobSpawnSettings.SpawnerData> randomSpawnMobAt = getRandomSpawnMobAt(

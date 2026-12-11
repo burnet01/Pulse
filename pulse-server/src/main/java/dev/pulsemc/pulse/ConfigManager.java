@@ -48,6 +48,8 @@ public class ConfigManager {
     // Performance - Entities
     public static boolean skipIdleTravel = true;
     public static boolean skipSameSectionMoveChecks = true;
+    public static boolean skipVerticalPlayerAreaUpdates = true;
+    public static boolean localSpawnPlayerDistance = true;
     public static boolean staggerIdleMobGoals = true;
 
     // Performance - Waypoints (locator bar)
@@ -272,6 +274,12 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             skipSameSectionMoveChecks = new Setting<>(config, "performance.entities.skip-same-section-move-checks", true)
+                    .validateType(Boolean.class)
+                    .get();
+            skipVerticalPlayerAreaUpdates = new Setting<>(config, "performance.entities.skip-vertical-player-area-updates", true)
+                    .validateType(Boolean.class)
+                    .get();
+            localSpawnPlayerDistance = new Setting<>(config, "performance.entities.local-spawn-player-distance", true)
                     .validateType(Boolean.class)
                     .get();
             staggerIdleMobGoals = new Setting<>(config, "performance.entities.stagger-idle-mob-goals", true)
@@ -801,6 +809,10 @@ public class ConfigManager {
                 skip-idle-travel: true
                 # Skip redundant entity section lookups for movement inside one chunk section.
                 skip-same-section-move-checks: true
+                # Player chunk-area maps depend on horizontal movement and view distances.
+                skip-vertical-player-area-updates: true
+                # Check the smaller nearby-player list first when natural spawning needs the closest distance.
+                local-spawn-player-distance: true
                 # Skip alternate checks for new ordinary goals on resting, targetless mobs.
                 # Running goals, target acquisition, navigation and physics keep their usual cadence.
                 stagger-idle-mob-goals: true

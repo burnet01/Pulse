@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:14:09 -0600
+Subject: [PATCH] Skip horizontal player-area updates on vertical moves
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/server/ServerEntityLookup.java b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/server/ServerEntityLookup.java
+index f312a7f5b1b2a777ab36b94ce7cbf3873f5e88bc..46afcd566e171f899a51c77fc5340dba904c618e 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/server/ServerEntityLookup.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/level/entity/server/ServerEntityLookup.java
+@@ -74,7 +74,9 @@ public final class ServerEntityLookup extends EntityLookup {
+     protected void entitySectionChangeCallback(final Entity entity,
+                                                final int oldSectionX, final int oldSectionY, final int oldSectionZ,
+                                                final int newSectionX, final int newSectionY, final int newSectionZ) {
+-        if (entity instanceof ServerPlayer player) {
++        // The area maps use chunk X/Z. View-distance changes reach them through the player chunk loader.
++        if (entity instanceof ServerPlayer player && (!dev.pulsemc.pulse.ConfigManager.skipVerticalPlayerAreaUpdates
++            || oldSectionX != newSectionX || oldSectionZ != newSectionZ)) {
+             ((ChunkSystemServerLevel)this.serverWorld).moonrise$getNearbyPlayers().tickPlayer(player);
+         }
+         if (entity instanceof ThrownEnderpearl enderpearl && (oldSectionX != newSectionX || oldSectionZ != newSectionZ)) {
