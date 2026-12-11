@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:20:39 -0600
+Subject: [PATCH] Skip PreCreatureSpawnEvent without listeners
+
+Natural spawning built a Location, did an entity-type registry lookup and
+dispatched PreCreatureSpawnEvent for every spawn attempt (~1.9% of the
+server thread). Only build and fire it when a plugin listens.
+
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index 14e21c5439cfdf870feeccf638d6494a0c003d64..de59ec5040301ba0dbd8a5209c95bb6d8498cee2 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -367,6 +367,9 @@ public final class NaturalSpawner {
+     ) {
+         EntityType<?> entityType = data.type();
+         // Paper start - PreCreatureSpawnEvent
++        // Pulse start - Skip PreCreatureSpawnEvent without listeners
++        // Built a Location, did a registry lookup and dispatched an event on every spawn attempt, even with no listeners.
++        if (com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent.getHandlerList().getRegisteredListeners().length != 0) {
+         com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
+                 org.bukkit.craftbukkit.util.CraftLocation.toBukkit(pos, level),
+                 org.bukkit.craftbukkit.entity.CraftEntityType.minecraftToBukkit(entityType), org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL
+@@ -377,6 +380,8 @@ public final class NaturalSpawner {
+             }
+             return PreSpawnStatus.CANCELLED;
+         }
++        }
++        // Pulse end - Skip PreCreatureSpawnEvent without listeners
+         final boolean success = entityType.getCategory() != MobCategory.MISC
+         // Paper end - PreCreatureSpawnEvent
+             && (

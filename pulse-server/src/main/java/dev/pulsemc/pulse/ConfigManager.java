@@ -39,6 +39,9 @@ public class ConfigManager {
     public static int dabActivationDistMod = 8;
     public static java.util.Set<net.minecraft.world.entity.EntityType<?>> dabBlacklist = java.util.Collections.emptySet();
 
+    // Performance - Natural spawning
+    public static int spawnChunkInterval = 4;
+
     // Compatibility
     public static boolean emulateEvents = true;
     public static List<String> ignoredPackets = new ArrayList<>();
@@ -135,6 +138,12 @@ public class ConfigManager {
                     () -> lastLoadReport.add(mm.deserialize("<yellow>Unknown entity type in performance.dab.blacklisted-entities: " + id)));
             }
             dabBlacklist = blacklist;
+
+            // Performance - Natural spawning
+            spawnChunkInterval = new Setting<>(config, "performance.spawning.chunk-interval", 4)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Spawn chunk interval must be >= 1! Provided: %s")
+                    .get();
 
             // Metrics
             metricsEnabled = new Setting<>(config, "metrics.enabled", true)
@@ -324,6 +333,13 @@ public class ConfigManager {
                 activation-dist-mod: 8
                 # Entity ids that always think every tick, e.g. [minecraft:villager]
                 blacklisted-entities: []
+            
+              # Natural mob spawning.
+              spawning:
+                # Each chunk attempts natural spawns once every this many ticks (staggered per chunk).
+                # Mob caps are unchanged, so mob density converges to the same level, only refills slower.
+                # 1 = vanilla (every chunk, every tick).
+                chunk-interval: 4
             
             # Compatibility & behavior
             compatibility:

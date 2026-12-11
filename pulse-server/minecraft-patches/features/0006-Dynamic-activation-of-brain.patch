@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:22:25 -0600
+Subject: [PATCH] Dynamic activation of brain
+
+Pufferfish-style DAB. ActivationRange already visits every entity near each
+player every tick; use that pass to record a per-entity priority from the
+nearest player's distance:
+  prio = 1 within start-distance, else clamp(distSq >> activation-dist-mod, 1, max-tick-freq)
+Mobs with no nearby player use max-tick-freq. Goal/target selection, sensing
+and brain ticks only run every prio ticks (staggered by entity id);
+navigation, move/look/jump controls and physics still run every tick.
+
+Configurable in pulse.yml (performance.dab.*), on by default.
+
+diff --git a/io/papermc/paper/entity/activation/ActivationRange.java b/io/papermc/paper/entity/activation/ActivationRange.java
+index bc62da127a01b33ce8fc0f958bc232d6287d57ec..47e80dbfd0200ac74dca20f17b7e88aa8af1587c 100644
+--- a/io/papermc/paper/entity/activation/ActivationRange.java
++++ b/io/papermc/paper/entity/activation/ActivationRange.java
+@@ -167,10 +167,32 @@ public final class ActivationRange {
+                 }
+ 
+                 ActivationRange.activateEntity(entity);
++                ActivationRange.pulse$updatePriority(entity, player); // Pulse - Dynamic activation of brain
+             }
+         }
+     }
+ 
++    // Pulse start - Dynamic activation of brain
++    // Pufferfish-style DAB: mobs far from every player run goal/brain AI every N ticks, N growing with distance.
++    // Movement, navigation and controls still tick every tick, so motion stays smooth.
++    private static void pulse$updatePriority(final Entity entity, final Player player) {
++        if (!dev.pulsemc.pulse.ConfigManager.dabEnabled) {
++            return;
++        }
++        final double dx = player.getX() - entity.getX(), dy = player.getY() - entity.getY(), dz = player.getZ() - entity.getZ();
++        final double distSq = dx * dx + dy * dy + dz * dz;
++        final int prio = distSq <= dev.pulsemc.pulse.ConfigManager.dabStartDistanceSquared
++            ? 1
++            : Math.max(1, Math.min(dev.pulsemc.pulse.ConfigManager.dabMaxTickFreq, ((int) distSq) >> dev.pulsemc.pulse.ConfigManager.dabActivationDistMod));
++        if (entity.pulse$priorityTick != MinecraftServer.currentTick) {
++            entity.pulse$priorityTick = MinecraftServer.currentTick;
++            entity.pulse$activatedPriority = prio;
++        } else if (prio < entity.pulse$activatedPriority) {
++            entity.pulse$activatedPriority = prio; // nearest player wins
++        }
++    }
++    // Pulse end - Dynamic activation of brain
++
+     /**
+      * Tries to activate an entity.
+      *
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 2323238548c78b2c75e920c41c7203eb14aee9d6..f8e8a1ec4e7fac221bace1f3b0f3ec9b1a59c890 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -382,6 +382,11 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+     public final boolean defaultActivationState;
+     public long activatedTick = Integer.MIN_VALUE;
+     public boolean isTemporarilyActive;
++    // Pulse start - Dynamic activation of brain
++    public int pulse$activatedPriority = 1; // run AI every N ticks; refreshed by ActivationRange each tick
++    public int pulse$priorityTick = -1; // tick the priority was last computed for
++    public boolean pulse$aiThisTick = true; // computed once per tick in Mob#serverAiStep
++    // Pulse end - Dynamic activation of brain
+     public long activatedImmunityTick = Integer.MIN_VALUE;
+     public @Nullable Boolean immuneToFire = null; // Purpur - Fire immune API
+ 
+diff --git a/net/minecraft/world/entity/Mob.java b/net/minecraft/world/entity/Mob.java
+index 6637e7eaa23cadfa51ec8cad0cc9f520c896dc49..64e2720812350b46c0c270c0979bd498f55041a4 100644
+--- a/net/minecraft/world/entity/Mob.java
++++ b/net/minecraft/world/entity/Mob.java
+@@ -833,6 +833,16 @@ public abstract class Mob extends LivingEntity implements EquipmentUser, Leashab
+         }
+         // Paper end - Allow nerfed mobs to jump and float
+         ProfilerFiller profilerFiller = Profiler.get();
++        // Pulse start - Dynamic activation of brain
++        if (dev.pulsemc.pulse.ConfigManager.dabEnabled && !dev.pulsemc.pulse.ConfigManager.dabBlacklist.contains(this.getType())) {
++            // No player computed a priority this tick -> nobody is near; use the slowest rate.
++            final int prio = this.pulse$priorityTick == net.minecraft.server.MinecraftServer.currentTick ? this.pulse$activatedPriority : dev.pulsemc.pulse.ConfigManager.dabMaxTickFreq;
++            this.pulse$aiThisTick = prio <= 1 || (this.tickCount + this.getId()) % prio == 0;
++        } else {
++            this.pulse$aiThisTick = true;
++        }
++        if (this.pulse$aiThisTick) {
++        // Pulse end - Dynamic activation of brain
+         profilerFiller.push("sensing");
+         this.sensing.tick();
+         profilerFiller.pop();
+@@ -852,6 +862,7 @@ public abstract class Mob extends LivingEntity implements EquipmentUser, Leashab
+             this.goalSelector.tick();
+             profilerFiller.pop();
+         }
++        } // Pulse - Dynamic activation of brain
+ 
+         profilerFiller.push("navigation");
+         this.navigation.tick();
+diff --git a/net/minecraft/world/entity/animal/allay/Allay.java b/net/minecraft/world/entity/animal/allay/Allay.java
+index 8635ecfa49e2504c981dd48acbfbca5303a37611..2279633a6dfd17e6f4a3057065cf9dc7280e1e69 100644
+--- a/net/minecraft/world/entity/animal/allay/Allay.java
++++ b/net/minecraft/world/entity/animal/allay/Allay.java
+@@ -278,7 +278,7 @@ public class Allay extends PathfinderMob implements InventoryCarrier, VibrationS
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("allayBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("allayActivityUpdate");
+         AllayAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/armadillo/Armadillo.java b/net/minecraft/world/entity/animal/armadillo/Armadillo.java
+index 8ae1f8471f35028c1c469dc9cb9eac9b564a5c5e..683b9fdca8c6e1a36d8cd3415d104a14941a7784 100644
+--- a/net/minecraft/world/entity/animal/armadillo/Armadillo.java
++++ b/net/minecraft/world/entity/animal/armadillo/Armadillo.java
+@@ -163,7 +163,7 @@ public class Armadillo extends Animal {
+     protected void customServerAiStep(ServerLevel level) {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("armadilloBrain");
+-        ((Brain<Armadillo>)this.brain).tick(level, this);
++        if (this.pulse$aiThisTick) ((Brain<Armadillo>)this.brain).tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("armadilloActivityUpdate");
+         ArmadilloAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/axolotl/Axolotl.java b/net/minecraft/world/entity/animal/axolotl/Axolotl.java
+index e5ac43bf5631254c31d91abb1c5de408807429dd..c3791929bbb39209166528b2d7d4bd37829193c9 100644
+--- a/net/minecraft/world/entity/animal/axolotl/Axolotl.java
++++ b/net/minecraft/world/entity/animal/axolotl/Axolotl.java
+@@ -375,7 +375,7 @@ public class Axolotl extends Animal implements Bucketable {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("axolotlBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("axolotlActivityUpdate");
+         AxolotlAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/camel/Camel.java b/net/minecraft/world/entity/animal/camel/Camel.java
+index 842b20242c323572d4c04d3a2d5fe21a54d53ed4..96911372a0cd528853f60b7803ce27fab6c24250 100644
+--- a/net/minecraft/world/entity/animal/camel/Camel.java
++++ b/net/minecraft/world/entity/animal/camel/Camel.java
+@@ -175,7 +175,7 @@ public class Camel extends AbstractHorse {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("camelBrain");
+         Brain<?> brain = this.getBrain();
+-        ((Brain<Camel>)brain).tick(level, this);
++        if (this.pulse$aiThisTick) ((Brain<Camel>)brain).tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("camelActivityUpdate");
+         CamelAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/frog/Frog.java b/net/minecraft/world/entity/animal/frog/Frog.java
+index 7d6dbdef68b25e774b5a83bb8aeb2535246459aa..9ebcc0fe5f40824c9e43a542670fdd2b03929621 100644
+--- a/net/minecraft/world/entity/animal/frog/Frog.java
++++ b/net/minecraft/world/entity/animal/frog/Frog.java
+@@ -262,7 +262,7 @@ public class Frog extends Animal {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("frogBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("frogActivityUpdate");
+         FrogAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/frog/Tadpole.java b/net/minecraft/world/entity/animal/frog/Tadpole.java
+index 9b5205d7f481d4cd8fe454ae588dc2a89bc613bf..f2226097add33712e03f3b15f020f25cff23d398 100644
+--- a/net/minecraft/world/entity/animal/frog/Tadpole.java
++++ b/net/minecraft/world/entity/animal/frog/Tadpole.java
+@@ -139,7 +139,7 @@ public class Tadpole extends AbstractFish {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("tadpoleBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("tadpoleActivityUpdate");
+         TadpoleAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/goat/Goat.java b/net/minecraft/world/entity/animal/goat/Goat.java
+index 64916356de4b9981e04c5befef15b067914f6d75..7997796aee90758987358b5460bf7581c45a8107 100644
+--- a/net/minecraft/world/entity/animal/goat/Goat.java
++++ b/net/minecraft/world/entity/animal/goat/Goat.java
+@@ -230,7 +230,7 @@ public class Goat extends Animal {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("goatBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("goatActivityUpdate");
+         GoatAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/golem/CopperGolem.java b/net/minecraft/world/entity/animal/golem/CopperGolem.java
+index 493d1678592bce78a15adeb4c9435fdc8e9dab8a..4c760ad2056c502fb846dcf3beeaa1d6e6d2a25b 100644
+--- a/net/minecraft/world/entity/animal/golem/CopperGolem.java
++++ b/net/minecraft/world/entity/animal/golem/CopperGolem.java
+@@ -245,7 +245,7 @@ public class CopperGolem extends AbstractGolem implements ContainerUser, Shearab
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("copperGolemBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("copperGolemActivityUpdate");
+         CopperGolemAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/happyghast/HappyGhast.java b/net/minecraft/world/entity/animal/happyghast/HappyGhast.java
+index 8034ce67266b6baab35c72eaebf5ad67fc1a29c6..7dfa89ac1bc1607e0819ca38f4aafaf0e1203a5c 100644
+--- a/net/minecraft/world/entity/animal/happyghast/HappyGhast.java
++++ b/net/minecraft/world/entity/animal/happyghast/HappyGhast.java
+@@ -431,7 +431,7 @@ public class HappyGhast extends Animal {
+         if (this.isBaby()) {
+             ProfilerFiller profilerFiller = Profiler.get();
+             profilerFiller.push("happyGhastBrain");
+-            ((Brain<HappyGhast>)this.brain).tick(level, this);
++            if (this.pulse$aiThisTick) ((Brain<HappyGhast>)this.brain).tick(level, this); // Pulse - Dynamic activation of brain
+             profilerFiller.pop();
+             profilerFiller.push("happyGhastActivityUpdate");
+             HappyGhastAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/nautilus/Nautilus.java b/net/minecraft/world/entity/animal/nautilus/Nautilus.java
+index 7c4467933061f097425d6c82188a65fd5e4c4d3b..c77f7f5d24626931372de5160c12450cb57f37b5 100644
+--- a/net/minecraft/world/entity/animal/nautilus/Nautilus.java
++++ b/net/minecraft/world/entity/animal/nautilus/Nautilus.java
+@@ -76,7 +76,7 @@ public class Nautilus extends AbstractNautilus {
+     protected void customServerAiStep(ServerLevel level) {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("nautilusBrain");
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("nautilusActivityUpdate");
+         NautilusAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/nautilus/ZombieNautilus.java b/net/minecraft/world/entity/animal/nautilus/ZombieNautilus.java
+index 7e4d005053e6812f329ab7ac1f252c547d4c9a12..fdde505def0a6f2b7a69e87676ee0e8a4c8a9527 100644
+--- a/net/minecraft/world/entity/animal/nautilus/ZombieNautilus.java
++++ b/net/minecraft/world/entity/animal/nautilus/ZombieNautilus.java
+@@ -101,7 +101,7 @@ public class ZombieNautilus extends AbstractNautilus {
+     protected void customServerAiStep(ServerLevel level) {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("zombieNautilusBrain");
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         profilerFiller.push("zombieNautilusActivityUpdate");
+         ZombieNautilusAi.updateActivity(this);
+diff --git a/net/minecraft/world/entity/animal/sniffer/Sniffer.java b/net/minecraft/world/entity/animal/sniffer/Sniffer.java
+index 7ef3c94f63c8a25d09e69b818ecdf79795803570..bdd6ee4a2fd96126cc31a31e20d4fabbf2d24fcd 100644
+--- a/net/minecraft/world/entity/animal/sniffer/Sniffer.java
++++ b/net/minecraft/world/entity/animal/sniffer/Sniffer.java
+@@ -500,7 +500,7 @@ public class Sniffer extends Animal {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("snifferBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.popPush("snifferActivityUpdate");
+         SnifferAi.updateActivity(this);
+         profilerFiller.pop();
+diff --git a/net/minecraft/world/entity/monster/Zoglin.java b/net/minecraft/world/entity/monster/Zoglin.java
+index d6de61ed4415cd00858375406567ea9407030e1e..df3aa2d89505c194fb2be038f0e92a5e8390fc05 100644
+--- a/net/minecraft/world/entity/monster/Zoglin.java
++++ b/net/minecraft/world/entity/monster/Zoglin.java
+@@ -291,7 +291,7 @@ public class Zoglin extends Monster implements HoglinBase {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("zoglinBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         this.updateActivity();
+     }
+diff --git a/net/minecraft/world/entity/monster/breeze/Breeze.java b/net/minecraft/world/entity/monster/breeze/Breeze.java
+index 6f22312d0a5ab38be4a07b93fdb29b7f36f67c71..94a6c10745eec6fb9a55f80b9b27934722cdfcca 100644
+--- a/net/minecraft/world/entity/monster/breeze/Breeze.java
++++ b/net/minecraft/world/entity/monster/breeze/Breeze.java
+@@ -237,7 +237,7 @@ public class Breeze extends Monster {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("breezeBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.popPush("breezeActivityUpdate");
+         BreezeAi.updateActivity(this);
+         profilerFiller.pop();
+diff --git a/net/minecraft/world/entity/monster/creaking/Creaking.java b/net/minecraft/world/entity/monster/creaking/Creaking.java
+index a84edd4953e59daed6816531545a6ec1c914bce6..03428c5689868abd60e4b6e8a5149687f75841a3 100644
+--- a/net/minecraft/world/entity/monster/creaking/Creaking.java
++++ b/net/minecraft/world/entity/monster/creaking/Creaking.java
+@@ -238,7 +238,7 @@ public class Creaking extends Monster {
+     protected void customServerAiStep(ServerLevel level) {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("creakingBrain");
+-        this.getBrain().tick((ServerLevel)this.level(), this);
++        if (this.pulse$aiThisTick) this.getBrain().tick((ServerLevel)this.level(), this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         CreakingAi.updateActivity(this);
+     }
+diff --git a/net/minecraft/world/entity/monster/hoglin/Hoglin.java b/net/minecraft/world/entity/monster/hoglin/Hoglin.java
+index 460640f5512be6553f1ec69e20e27c7cc797068b..9f36af86f05cf325abdaeb4a4767dd9c0ce0532a 100644
+--- a/net/minecraft/world/entity/monster/hoglin/Hoglin.java
++++ b/net/minecraft/world/entity/monster/hoglin/Hoglin.java
+@@ -212,7 +212,7 @@ public class Hoglin extends Animal implements Enemy, HoglinBase {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("hoglinBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         HoglinAi.updateActivity(this);
+         if (this.isConverting()) {
+diff --git a/net/minecraft/world/entity/monster/piglin/Piglin.java b/net/minecraft/world/entity/monster/piglin/Piglin.java
+index 6f1c3d423b7a37aa261c78a0c8f5e1cb02eee320..94fc79978044a21591ffe4cca1592957a90ae743 100644
+--- a/net/minecraft/world/entity/monster/piglin/Piglin.java
++++ b/net/minecraft/world/entity/monster/piglin/Piglin.java
+@@ -366,7 +366,7 @@ public class Piglin extends AbstractPiglin implements CrossbowAttackMob, Invento
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("piglinBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         PiglinAi.updateActivity(this);
+         super.customServerAiStep(level);
+diff --git a/net/minecraft/world/entity/monster/piglin/PiglinBrute.java b/net/minecraft/world/entity/monster/piglin/PiglinBrute.java
+index 91f1e6b1c916b06914c32b268b8b8c2eb3c49ce2..20f0e4e12fccc777f9c1edc0e412b168ec110200 100644
+--- a/net/minecraft/world/entity/monster/piglin/PiglinBrute.java
++++ b/net/minecraft/world/entity/monster/piglin/PiglinBrute.java
+@@ -163,7 +163,7 @@ public class PiglinBrute extends AbstractPiglin {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("piglinBruteBrain");
+         if (getRider() == null || this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         PiglinBruteAi.updateActivity(this);
+         PiglinBruteAi.maybePlayActivitySound(this);
+diff --git a/net/minecraft/world/entity/monster/warden/Warden.java b/net/minecraft/world/entity/monster/warden/Warden.java
+index 4f4bf16cfa1390f19a7e8745d86e42e24ffb3bbc..15ae46006545bf18f3d1fb01fa79f3edfa17eb19 100644
+--- a/net/minecraft/world/entity/monster/warden/Warden.java
++++ b/net/minecraft/world/entity/monster/warden/Warden.java
+@@ -305,7 +305,7 @@ public class Warden extends Monster implements VibrationSystem {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("wardenBrain");
+         if (getRider() == null || !this.isControllable()) // Purpur - only use brain if no rider
+-        this.getBrain().tick(level, this);
++        if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain
+         profilerFiller.pop();
+         super.customServerAiStep(level);
+         if ((this.tickCount + this.getId()) % 120 == 0) {
+diff --git a/net/minecraft/world/entity/npc/villager/Villager.java b/net/minecraft/world/entity/npc/villager/Villager.java
+index 0c110421074d57e7283168c1133cd4ee314b57f6..a1f962769b55acfa590261ef9c8235dcdcce58ef 100644
+--- a/net/minecraft/world/entity/npc/villager/Villager.java
++++ b/net/minecraft/world/entity/npc/villager/Villager.java
+@@ -411,7 +411,7 @@ public class Villager extends AbstractVillager implements ReputationEventHandler
+             this.isLobotomized = false;
+         }
+         if (!inactive && (getRider() == null || !this.isControllable())) { // Purpur - Ridables
+-            this.getBrain().tick(level, this); // Paper - EAR 2
++            if (this.pulse$aiThisTick) this.getBrain().tick(level, this); // Pulse - Dynamic activation of brain // Paper - EAR 2
+         }
+         else if (this.isLobotomized && shouldRestock(level)) restock();
+         // Purpur end - Lobotomize stuck villagers

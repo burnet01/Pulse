@@ -8,7 +8,10 @@ JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-120} RATE=${6:-50} SETUP=${7:-}
 JOIN=$(( BOTS / RATE + 8 ))
 SECS=$(( JOIN + MEASURE ))
 powershell -NoProfile -Command "& '$(cygpath -w "$PWD/start-server.ps1")' -Jar $JAR" > /dev/null
-for i in $(seq 1 180); do grep -q 'Done (' run/server-out.log 2>/dev/null && break; sleep 1; done
+SPID=$(cat run/server.pid | tr -cd '0-9')
+alive() { tasklist //FI "PID eq $SPID" | grep -q java; }
+for i in $(seq 1 180); do grep -q 'Done (' run/server-out.log 2>/dev/null && break; alive || break; sleep 1; done
+if ! grep -q 'Done (' run/server-out.log; then echo "SERVER FAILED TO START:"; grep -m3 -E "ERROR|Exception" run/server-out.log; exit 1; fi
 sleep 3
 [ -n "$SETUP" ] && python rcon.py "$SETUP" && sleep 10
 python rcon.py "bench label $LABEL-warmup" > /dev/null
@@ -21,7 +24,8 @@ python rcon.py "bench label $LABEL" > /dev/null
 "/c/Program Files/Java/jdk-25.0.2/bin/jcmd" $(cat run/server.pid | tr -cd '0-9') JFR.start name=b settings=profile duration=${MEASURE}s filename="$(cygpath -w "$PWD/run/prof/$LABEL.jfr")" > /dev/null
 wait $BOTPID
 python rcon.py "bench label $LABEL-cooldown" > /dev/null
-python rcon.py stop > /dev/null; sleep 6
+python rcon.py stop > /dev/null
+for i in $(seq 1 90); do alive || break; sleep 1; done  # wait for save + exit so the next run can lock the world
 tail -2 run/bots-out.log
 # Tick-weighted summary over the measured window.
 echo "30s samples (avg_ms,p50,p95,p99,max,tps):"
