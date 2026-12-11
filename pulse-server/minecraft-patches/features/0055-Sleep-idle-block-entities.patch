@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:07:37 -0600
+Subject: [PATCH] Sleep idle block entities
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 3e363ac6905c37991de007065285019c2e997a94..03686abe7bdb76e0f0d4f2a7eca2357522f72b98 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1798,7 +1798,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     public final io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList entitySchedulerTickList = new io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList(); // Paper - optimise Folia entity scheduler
+ 
+     protected void tickChildren(BooleanSupplier hasTimeLeft) {
+-        if (this.tickCount % 20 == 0) dev.pulsemc.pulse.Sotw.tick(); // Pulse - SOTW
++        if (this.tickCount % 20 == 0) { dev.pulsemc.pulse.Sotw.tick(); dev.pulsemc.pulse.MemoryReleaser.tick(); } // Pulse - SOTW, idle memory release
+         ProfilerFiller profilerFiller = Profiler.get();
+         this.getPlayerList().getPlayers().forEach(serverPlayer1 -> serverPlayer1.connection.suspendFlushing());
+         this.server.getScheduler().mainThreadHeartbeat(); // CraftBukkit
+diff --git a/net/minecraft/world/level/block/entity/AbstractFurnaceBlockEntity.java b/net/minecraft/world/level/block/entity/AbstractFurnaceBlockEntity.java
+index c58bc63a0e9af0088921050549cd2c0d68fa1b3e..f2177f5de35b6b08531f36f65a61770ab5ce3a78 100644
+--- a/net/minecraft/world/level/block/entity/AbstractFurnaceBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/AbstractFurnaceBlockEntity.java
+@@ -180,6 +180,7 @@ public abstract class AbstractFurnaceBlockEntity extends BaseContainerBlockEntit
+     }
+ 
+     public static void serverTick(ServerLevel level, BlockPos pos, BlockState state, AbstractFurnaceBlockEntity furnace) {
++        if (furnace.pulse$sleeping) return; // Pulse - Sleep idle block entities
+         boolean isLit = furnace.isLit();
+         boolean flag = false;
+         if (furnace.isLit()) {
+@@ -287,6 +288,11 @@ public abstract class AbstractFurnaceBlockEntity extends BaseContainerBlockEntit
+         }
+ 
+         if (usedLavaFromUnderneath) furnace.items.set(1, ItemStack.EMPTY); // Purpur - Furnace uses lava from underneath
++        // Pulse - Sleep idle block entities: unlit and not cooling down, nothing changes until the items do
++        if (!flag && !furnace.isLit() && furnace.cookingTimer == 0 && dev.pulsemc.pulse.ConfigManager.sleepIdleBlockEntities
++            && !level.purpurConfig.furnaceUseLavaFromUnderneath) {
++            furnace.pulse$sleeping = true;
++        }
+     }
+ 
+     private static boolean canBurn(
+@@ -424,6 +430,7 @@ public abstract class AbstractFurnaceBlockEntity extends BaseContainerBlockEntit
+ 
+     @Override
+     public void setItem(int index, ItemStack stack) {
++        this.pulse$sleeping = false; // Pulse - Sleep idle block entities
+         ItemStack itemStack = this.items.get(index);
+         boolean flag = !stack.isEmpty() && ItemStack.isSameItemSameComponents(itemStack, stack);
+         this.items.set(index, stack);
+diff --git a/net/minecraft/world/level/block/entity/BlockEntity.java b/net/minecraft/world/level/block/entity/BlockEntity.java
+index 7cbb92c23f0b3d49b8ea6cd66ed4f377dd22ee98..eb91564136f22484e53dcac4be55d3e2f0495171 100644
+--- a/net/minecraft/world/level/block/entity/BlockEntity.java
++++ b/net/minecraft/world/level/block/entity/BlockEntity.java
+@@ -234,7 +234,15 @@ public abstract class BlockEntity implements DebugValueSource {
+         }
+     }
+ 
++    // Pulse start - Sleep idle block entities
++    // Furnaces, brewing stands and campfires that have nothing to do stop ticking until their contents change.
++    // Everything that changes a container (players, hoppers, droppers, plugins via the Bukkit inventory) ends up in
++    // setChanged or setItem, which wake the block entity again.
++    public boolean pulse$sleeping;
++    // Pulse end - Sleep idle block entities
++
+     public void setChanged() {
++        this.pulse$sleeping = false; // Pulse - Sleep idle block entities
+         if (this.level != null) {
+             if (ignoreBlockEntityUpdates) return; // Paper - Perf: Optimize Hoppers
+             setChanged(this.level, this.worldPosition, this.blockState);
+diff --git a/net/minecraft/world/level/block/entity/BrewingStandBlockEntity.java b/net/minecraft/world/level/block/entity/BrewingStandBlockEntity.java
+index 74577d6523db1cce6413317c016887f2a7bb9977..3fa167d04bf085bda01f1441d1b748b090518d62 100644
+--- a/net/minecraft/world/level/block/entity/BrewingStandBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/BrewingStandBlockEntity.java
+@@ -138,6 +138,7 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
+     }
+ 
+     public static void serverTick(Level level, BlockPos pos, BlockState state, BrewingStandBlockEntity blockEntity) {
++        if (blockEntity.pulse$sleeping) return; // Pulse - Sleep idle block entities
+         ItemStack itemStack = blockEntity.items.get(4);
+         if (blockEntity.fuel <= 0 && itemStack.is(ItemTags.BREWING_FUEL)) {
+             // CraftBukkit start
+@@ -199,6 +200,10 @@ public class BrewingStandBlockEntity extends BaseContainerBlockEntity implements
+ 
+             level.setBlock(pos, blockState, Block.UPDATE_CLIENTS);
+         }
++        // Pulse - Sleep idle block entities: not brewing, so nothing changes until the items do
++        if (blockEntity.brewTime == 0 && dev.pulsemc.pulse.ConfigManager.sleepIdleBlockEntities) {
++            blockEntity.pulse$sleeping = true;
++        }
+     }
+ 
+     private boolean[] getPotionBits() {
+diff --git a/net/minecraft/world/level/block/entity/CampfireBlockEntity.java b/net/minecraft/world/level/block/entity/CampfireBlockEntity.java
+index a27f578eb4d2dbcdb5cd72cb0aa3ec98cdb543c2..8aed7677d7ba6bd1845888d42cb3a9142f36dc64 100644
+--- a/net/minecraft/world/level/block/entity/CampfireBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/CampfireBlockEntity.java
+@@ -59,6 +59,7 @@ public class CampfireBlockEntity extends BlockEntity implements Clearable {
+         CampfireBlockEntity campfire,
+         RecipeManager.CachedCheck<SingleRecipeInput, CampfireCookingRecipe> check
+     ) {
++        if (campfire.pulse$sleeping) return; // Pulse - Sleep idle block entities
+         boolean flag = false;
+ 
+         for (int i = 0; i < campfire.items.size(); i++) {
+@@ -113,10 +114,13 @@ public class CampfireBlockEntity extends BlockEntity implements Clearable {
+ 
+         if (flag) {
+             setChanged(level, pos, state);
++        } else if (dev.pulsemc.pulse.ConfigManager.sleepIdleBlockEntities) {
++            campfire.pulse$sleeping = true; // Pulse - Sleep idle block entities
+         }
+     }
+ 
+     public static void cooldownTick(Level level, BlockPos pos, BlockState state, CampfireBlockEntity blockEntity) {
++        if (blockEntity.pulse$sleeping) return; // Pulse - Sleep idle block entities
+         boolean flag = false;
+ 
+         for (int i = 0; i < blockEntity.items.size(); i++) {
+@@ -128,6 +132,8 @@ public class CampfireBlockEntity extends BlockEntity implements Clearable {
+ 
+         if (flag) {
+             setChanged(level, pos, state);
++        } else if (dev.pulsemc.pulse.ConfigManager.sleepIdleBlockEntities) {
++            blockEntity.pulse$sleeping = true; // Pulse - Sleep idle block entities
+         }
+     }
+ 
