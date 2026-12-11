@@ -69,6 +69,8 @@ public class ConfigManager {
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
     public static int pickupInterval = 2;
+    public static boolean playerFootsteps = true;
+    public static boolean mobFootsteps = true;
     public static int despawnCheckInterval = 4;
     public static boolean ambientSleep = true;
 
@@ -254,6 +256,12 @@ public class ConfigManager {
             despawnCheckInterval = new Setting<>(config, "performance.entities.despawn-check-interval", 4)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
+                    .get();
+            playerFootsteps = new Setting<>(config, "performance.players.footstep-sounds", true)
+                    .validateType(Boolean.class)
+                    .get();
+            mobFootsteps = new Setting<>(config, "performance.mobs.footstep-sounds", true)
+                    .validateType(Boolean.class)
                     .get();
             pickupInterval = new Setting<>(config, "performance.players.pickup-interval", 2)
                     .validateType(Integer.class)
@@ -530,6 +538,8 @@ public class ConfigManager {
 
               # Mob AI, for factions/HCF/SMP servers that run without mob AI.
               mobs:
+                # Send mob footstep sounds to nearby players.
+                footstep-sounds: true
                 # vanilla - mobs behave normally.
                 # no-ai   - mobs have no goals, pathfinding, targeting or brains (like Bukkit setAware(false)), but
                 #           still have physics: gravity, knockback, water, and they can still float.
@@ -579,6 +589,9 @@ public class ConfigManager {
                 # Players look for items/xp/arrows to pick up every this many ticks (staggered) instead of every
                 # tick. 1 = vanilla.
                 pickup-interval: 2
+                # Send player footstep sounds to nearby players. Each step goes to every player within 16 blocks;
+                # in big crowds this is ~6% of tick time at 300 players. false = no footsteps (vibrations still work).
+                footstep-sounds: true
                 # Players that have stood still for a second, surrounded only by blocks with no touch effects (no
                 # portals, fire, berry bushes, cobwebs, plates, magma, liquids...), run block-effect and entity-push
                 # checks once every this many ticks instead of every tick. 1 = vanilla.
