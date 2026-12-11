@@ -60,10 +60,12 @@ public class ConfigManager {
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
     public static boolean cheapEntityChecks = true;
+    public static int despawnCheckInterval = 4;
     public static boolean ambientSleep = true;
 
     // Performance - Entity tracker
     public static int trackerUpdateInterval = 5;
+    public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
     public static int spawnStateInterval = 4;
@@ -190,6 +192,10 @@ public class ConfigManager {
             ambientSleep = new Setting<>(config, "performance.entities.ambient-sleep", true)
                     .validateType(Boolean.class)
                     .get();
+            despawnCheckInterval = new Setting<>(config, "performance.entities.despawn-check-interval", 4)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
+                    .get();
             cheapEntityChecks = new Setting<>(config, "performance.entities.cheap-checks", true)
                     .validateType(Boolean.class)
                     .get();
@@ -218,6 +224,11 @@ public class ConfigManager {
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
                     .get();
+            int pulseTrackerThreads = new Setting<>(config, "performance.tracker.threads", 0)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Tracker threads must be >= 0! Provided: %s")
+                    .get();
+            trackerThreads = pulseTrackerThreads > 0 ? pulseTrackerThreads : Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
             // Performance - Natural spawning
             spawnStateInterval = new Setting<>(config, "performance.spawning.state-refresh-interval", 4)
@@ -427,6 +438,9 @@ public class ConfigManager {
                 # Skip per-tick bookkeeping that cannot change anything, such as powder snow slowdown checks for
                 # entities that are not frozen.
                 cheap-checks: true
+                # Mobs look for their nearest player to decide despawning once every this many ticks (staggered)
+                # instead of every tick. The random far-away despawn chance is scaled to keep the same rate. 1 = vanilla.
+                despawn-check-interval: 4
                 # Paper keeps any airborne or moving entity active regardless of activation range, which meant every
                 # bat and every swimming fish/squid ticked fully at any distance. When true they go inactive outside
                 # their activation range like other mobs (water mobs only while in water).
@@ -477,6 +491,9 @@ public class ConfigManager {
                 # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
                 # 1 = vanilla (every tick).
                 update-interval: 5
+                # Threads that scan entity/player pairs for range changes in parallel. Adding/removing entities,
+                # events and packets stay on the main thread. 0 = auto (half the CPUs, max 4), 1 = off.
+                threads: 0
 
               # Natural mob spawning.
               spawning:
