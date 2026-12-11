@@ -44,6 +44,7 @@ public class ConfigManager {
 
     // Performance - Waypoints (locator bar)
     public static int waypointUpdateInterval = 10;
+    public static boolean locatorBar = false;
 
     // Performance - Chunk sending
     public static boolean sharedChunkPackets = true;
@@ -53,6 +54,9 @@ public class ConfigManager {
 
     // Performance - Login
     public static boolean asyncPlayerDataPrefetch = true;
+
+    // Performance - Players
+    public static boolean batchTimeStats = true;
 
     // Performance - Entity tracker
     public static int trackerUpdateInterval = 5;
@@ -164,9 +168,17 @@ public class ConfigManager {
                     .get();
 
             // Performance - Waypoints (locator bar)
+            locatorBar = new Setting<>(config, "performance.waypoints.locator-bar", false)
+                    .validateType(Boolean.class)
+                    .get();
             waypointUpdateInterval = new Setting<>(config, "performance.waypoints.update-interval", 10)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Waypoint update interval must be >= 1! Provided: %s")
+                    .get();
+
+            // Performance - Players
+            batchTimeStats = new Setting<>(config, "performance.players.batch-time-statistics", true)
+                    .validateType(Boolean.class)
                     .get();
 
             // Performance - Login
@@ -396,8 +408,18 @@ public class ConfigManager {
               # Locator bar (player waypoints). Every player is connected to every other player in the world,
               # so updating on every movement packet is O(players^2).
               waypoints:
+                # The 1.21.6+ locator bar (HUD markers showing where other players are). Off by default: it costs
+                # O(players^2) and most PvP/factions servers do not want players located anyway. When true, the
+                # vanilla locator_bar gamerule applies as usual.
+                locator-bar: false
                 # Moving players refresh their locator-bar connections once every this many ticks. 1 = vanilla.
                 update-interval: 10
+            
+              # Per-player ticking.
+              players:
+                # Add play time, time since death/rest and crouch time to statistics once a second instead of every
+                # tick. These never fire Bukkit events; values are flushed before player data is saved.
+                batch-time-statistics: true
             
               # Player login.
               login:
