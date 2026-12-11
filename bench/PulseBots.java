@@ -17,6 +17,7 @@ import java.util.zip.*;
  *
  * Usage: java PulseBots.java <host> <port> <protocol> <packets.json> <count> <joinPerSec> <mode> [seconds]
  * modes: idle | walk (spread out, flying, loads chunks) | crowd (ground random-walk near spawn + PvP)
+ *        | factions (60% idle, 30% walking, 10% fighting near spawn)
  */
 public class PulseBots {
     static String host; static int port, protocol;
@@ -225,6 +226,31 @@ public class PulseBots {
                         int target = players.iterator().next();
                         send(id("play", "serverbound", "swing"), new Buf().varInt(0));
                         send(id("play", "serverbound", "interact"), new Buf().varInt(target).varInt(1).bool(false));
+                    }
+                }
+                case "factions" -> {
+                    // Realistic mix: 60% mostly idle (status packet every second, look around now and then),
+                    // 30% walking around spawn, 10% fighting (walk + attack). Roles are fixed per bot index.
+                    int role = index % 10;
+                    if (role < 6) {
+                        if (ticks % 100 == index % 100) {
+                            float yaw = rnd.nextFloat() * 360f - 180f;
+                            send(id("play", "serverbound", "move_player_rot"), new Buf().f32(yaw).f32(0).u8(1));
+                        } else if (ticks % 20 == index % 20) {
+                            send(id("play", "serverbound", "move_player_status_only"), new Buf().u8(1));
+                        }
+                    } else {
+                        x += dirX * 0.2; z += dirZ * 0.2;
+                        if ((x - cx) * (x - cx) + (z - cz) * (z - cz) > 400 || rnd.nextInt(40) == 0) {
+                            double ang = Math.atan2(cz - z, cx - x) + (rnd.nextDouble() - 0.5) * 2; dirX = Math.cos(ang); dirZ = Math.sin(ang);
+                        }
+                        float yaw = (float) Math.toDegrees(Math.atan2(-dirX, dirZ));
+                        send(id("play", "serverbound", "move_player_pos_rot"), new Buf().f64(x).f64(y).f64(z).f32(yaw).f32(0).u8(1));
+                        if (role == 9 && ticks % 10 == index % 10 && !players.isEmpty()) {
+                            int target = players.iterator().next();
+                            send(id("play", "serverbound", "swing"), new Buf().varInt(0));
+                            send(id("play", "serverbound", "interact"), new Buf().varInt(target).varInt(1).bool(false));
+                        }
                     }
                 }
                 default -> { if (ticks % 20 == 0) send(id("play", "serverbound", "move_player_pos"), new Buf().f64(x).f64(y).f64(z).u8(1)); }

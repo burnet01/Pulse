@@ -221,7 +221,7 @@ public class PulseBuffer implements NetworkBuffer {
 
         long pending = getPendingBytes();
 
-        if (bufferedCount.get() == 0 && pending == 0) return;
+        if (bufferedCount.get() == 0 && pending == 0 && !listener.connection.pulse$hasOutbox()) return; // Pulse - Main thread network outbox
 
         Metrics.totalBytesSent.addAndGet(pending);
 

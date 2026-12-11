@@ -45,6 +45,15 @@ public class ConfigManager {
     // Performance - Waypoints (locator bar)
     public static int waypointUpdateInterval = 10;
 
+    // Performance - Chunk sending
+    public static boolean sharedChunkPackets = true;
+
+    // Performance - Network
+    public static boolean networkOutbox = true;
+
+    // Performance - Login
+    public static boolean asyncPlayerDataPrefetch = true;
+
     // Performance - Entity tracker
     public static int trackerUpdateInterval = 5;
 
@@ -158,6 +167,21 @@ public class ConfigManager {
             waypointUpdateInterval = new Setting<>(config, "performance.waypoints.update-interval", 10)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Waypoint update interval must be >= 1! Provided: %s")
+                    .get();
+
+            // Performance - Login
+            asyncPlayerDataPrefetch = new Setting<>(config, "performance.login.async-player-data", true)
+                    .validateType(Boolean.class)
+                    .get();
+
+            // Performance - Network
+            networkOutbox = new Setting<>(config, "performance.network.main-thread-outbox", true)
+                    .validateType(Boolean.class)
+                    .get();
+
+            // Performance - Chunk sending
+            sharedChunkPackets = new Setting<>(config, "performance.chunk-sending.shared-packets", true)
+                    .validateType(Boolean.class)
                     .get();
 
             // Performance - Entity tracker
@@ -374,6 +398,25 @@ public class ConfigManager {
               waypoints:
                 # Moving players refresh their locator-bar connections once every this many ticks. 1 = vanilla.
                 update-interval: 10
+            
+              # Player login.
+              login:
+                # Read and upgrade player data on an IO thread during the configuration phase instead of twice on
+                # the main thread when the player spawns.
+                async-player-data: true
+            
+              # Networking.
+              network:
+                # Hand packets sent from the main thread to the network threads in one batch per flush instead of
+                # one task per packet. Big win with many players close together.
+                main-thread-outbox: true
+            
+              # Chunk sending.
+              chunk-sending:
+                # Build each chunk's packet once and share it between all players it is sent to until the chunk
+                # changes (blocks, block entities, biomes or light). Big win when many players join or gather in the
+                # same area. Not used for players affected by anti-xray.
+                shared-packets: true
             
               # Entity tracker (who can see which entity).
               tracker:
