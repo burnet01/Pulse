@@ -7,7 +7,7 @@ import dev.pulsemc.pulse.api.events.network.PulsePacketSendEvent;
 import dev.pulsemc.pulse.api.network.NetworkBuffer;
 import dev.pulsemc.pulse.metrics.Metrics;
 import io.netty.channel.ChannelFutureListener;
-import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
@@ -37,11 +37,10 @@ public class PulseBuffer implements NetworkBuffer {
     );
     private java.util.concurrent.ScheduledFuture<?> intervalTask;
 
-    private static volatile java.util.Set<Class<?>> instantPacketClasses = java.util.Collections.emptySet();
-    private static volatile java.util.Set<Class<?>> ignoredPacketClasses = java.util.Collections.emptySet();
-    private static volatile java.util.Set<Class<?>> chatPacketClasses = java.util.Collections.emptySet();
-    private static volatile java.util.Set<Class<?>> criticalPacketClasses = java.util.Collections.emptySet();
-    private static volatile boolean classesInitialized = false;
+    private static final int BYPASS = 1;
+    private static final int INSTANT = 2;
+    // The table is immutable after publication so each send sees one config generation.
+    private static volatile @Nullable Reference2IntOpenHashMap<Class<?>> packetClasses;
 
     private final VirtualBlockTracker virtualView = new VirtualBlockTracker();
     private boolean manualFakeMode = false;
@@ -49,8 +48,8 @@ public class PulseBuffer implements NetworkBuffer {
 
     public PulseBuffer(ServerCommonPacketListenerImpl listener) {
         this.listener = listener;
-        if (!classesInitialized) {
-            initializeClasses();
+        if (packetClasses == null) {
+            reload();
         }
         setupIntervalTask();
     }
@@ -62,49 +61,35 @@ public class PulseBuffer implements NetworkBuffer {
         }
     }
 
-    public static void reload() {
-        classesInitialized = false;
-    }
-
     public void stop() {
         if (intervalTask != null) {
             intervalTask.cancel(false);
         }
     }
 
-    private synchronized static void initializeClasses() {
-        if (classesInitialized) return;
+    public static synchronized void reload() {
+        var classes = new Reference2IntOpenHashMap<Class<?>>();
+        resolveClasses(ConfigManager.instantPackets, classes, INSTANT);
+        resolveClasses(ConfigManager.ignoredPackets, classes, BYPASS);
 
-        java.util.Set<Class<?>> instant = new ReferenceOpenHashSet<>();
-        java.util.Set<Class<?>> ignored = new ReferenceOpenHashSet<>();
-        java.util.Set<Class<?>> chat = new ReferenceOpenHashSet<>();
-        java.util.Set<Class<?>> critical = new ReferenceOpenHashSet<>();
+        addFlags(classes, net.minecraft.network.protocol.game.ClientboundPlayerChatPacket.class, BYPASS);
+        addFlags(classes, net.minecraft.network.protocol.game.ClientboundSystemChatPacket.class, BYPASS);
+        addFlags(classes, net.minecraft.network.protocol.game.ClientboundDisguisedChatPacket.class, BYPASS);
+        addFlags(classes, net.minecraft.network.protocol.common.ClientboundResourcePackPushPacket.class, BYPASS);
+        addFlags(classes, net.minecraft.network.protocol.common.ClientboundKeepAlivePacket.class, INSTANT);
+        addFlags(classes, net.minecraft.network.protocol.common.ClientboundDisconnectPacket.class, INSTANT);
+        addFlags(classes, net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket.class, INSTANT);
+        addFlags(classes, net.minecraft.network.protocol.status.ClientboundStatusResponsePacket.class, INSTANT);
+        addFlags(classes, net.minecraft.network.protocol.common.ClientboundPingPacket.class, INSTANT);
 
-        // We will try to resolve classes from ConfigManager names
-        resolveClasses(ConfigManager.instantPackets, instant);
-        resolveClasses(ConfigManager.ignoredPackets, ignored);
-
-        // Pre-fill chat packets
-        chat.add(net.minecraft.network.protocol.game.ClientboundPlayerChatPacket.class);
-        chat.add(net.minecraft.network.protocol.game.ClientboundSystemChatPacket.class);
-        chat.add(net.minecraft.network.protocol.game.ClientboundDisguisedChatPacket.class);
-        chat.add(net.minecraft.network.protocol.common.ClientboundResourcePackPushPacket.class);
-
-        // Pre-fill critical packets
-        critical.add(net.minecraft.network.protocol.common.ClientboundKeepAlivePacket.class);
-        critical.add(net.minecraft.network.protocol.common.ClientboundDisconnectPacket.class);
-        critical.add(net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket.class);
-        critical.add(net.minecraft.network.protocol.status.ClientboundStatusResponsePacket.class);
-        critical.add(net.minecraft.network.protocol.common.ClientboundPingPacket.class);
-
-        instantPacketClasses = instant;
-        ignoredPacketClasses = ignored;
-        chatPacketClasses = chat;
-        criticalPacketClasses = critical;
-        classesInitialized = true;
+        packetClasses = classes;
     }
 
-    private static void resolveClasses(List<String> names, java.util.Set<Class<?>> into) {
+    private static void addFlags(Reference2IntOpenHashMap<Class<?>> classes, Class<?> type, int flags) {
+        classes.put(type, classes.getInt(type) | flags);
+    }
+
+    private static void resolveClasses(List<String> names, Reference2IntOpenHashMap<Class<?>> into, int flags) {
         for (String name : names) {
             try {
                 String[] packages = {
@@ -117,13 +102,13 @@ public class PulseBuffer implements NetworkBuffer {
                 boolean found = false;
                 for (String pkg : packages) {
                     try {
-                        into.add(Class.forName(pkg + name));
+                        addFlags(into, Class.forName(pkg + name), flags);
                         found = true;
                         break;
                     } catch (ClassNotFoundException ignored) {}
                 }
                 if (!found) {
-                    into.add(Class.forName(name));
+                    addFlags(into, Class.forName(name), flags);
                 }
             } catch (Exception ignored) {}
         }
@@ -159,16 +144,9 @@ public class PulseBuffer implements NetworkBuffer {
             return;
         }
 
-        Class<?> packetClass = packet.getClass();
-
-        // Ignored Packets
-        if (ignoredPacketClasses.contains(packetClass)) {
-            listener.connection.send(packet, sendListener, true);
-            return;
-        }
-
-        // Chat Safety & Thread Safety
-        if (!Bukkit.isPrimaryThread() || chatPacketClasses.contains(packetClass)) {
+        var classes = java.util.Objects.requireNonNull(packetClasses);
+        int flags = classes.getInt(packet.getClass());
+        if ((flags & BYPASS) != 0 || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()) {
             listener.connection.send(packet, sendListener, true);
             return;
         }
@@ -190,7 +168,7 @@ public class PulseBuffer implements NetworkBuffer {
                     Bukkit.getPluginManager().callEvent(event);
                     if (event.isCancelled()) return;
                     packet = (Packet<?>) event.getPacket();
-                    packetClass = packet.getClass();
+                    flags = classes.getInt(packet.getClass());
                 }
             }
         }
@@ -201,7 +179,7 @@ public class PulseBuffer implements NetworkBuffer {
         }
 
         // Instant Packets
-        if (criticalPacketClasses.contains(packetClass) || instantPacketClasses.contains(packetClass)) {
+        if ((flags & INSTANT) != 0) {
             flush(FlushReason.INSTANT);
             listener.connection.send(packet, sendListener, true);
             Metrics.physicalCounter.incrementAndGet();
@@ -230,15 +208,6 @@ public class PulseBuffer implements NetworkBuffer {
         bufferedCount.set(0);
         currentBatchBytes.set(0);
         Metrics.physicalCounter.incrementAndGet();
-    }
-
-    private boolean isChatPacket(Packet<?> packet) {
-        return chatPacketClasses.contains(packet.getClass());
-    }
-
-
-    private boolean isCritical(Packet<?> packet) {
-        return criticalPacketClasses.contains(packet.getClass());
     }
 
     /**
