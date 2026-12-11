@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:44:28 -0600
+Subject: [PATCH] Global spawner values
+
+
+diff --git a/net/minecraft/world/level/BaseSpawner.java b/net/minecraft/world/level/BaseSpawner.java
+index 93fa81eb9d4ad5f942f96ba0c0e69635a5fc408f..6e192f6973b222feace1bc50577299aebf945488 100644
+--- a/net/minecraft/world/level/BaseSpawner.java
++++ b/net/minecraft/world/level/BaseSpawner.java
+@@ -83,7 +83,27 @@ public abstract class BaseSpawner {
+         }
+     }
+ 
++    // Pulse start - Global spawner values
++    private int pulse$appliedGeneration = -1;
++
++    private void pulse$applyGlobalValues() {
++        final int generation = dev.pulsemc.pulse.ConfigManager.spawnerGeneration;
++        if (this.pulse$appliedGeneration == generation) {
++            return;
++        }
++        this.pulse$appliedGeneration = generation;
++        final int[] values = dev.pulsemc.pulse.ConfigManager.spawnerValues;
++        if (values[0] >= 0) this.minSpawnDelay = values[0];
++        if (values[1] >= 0) this.maxSpawnDelay = Math.max(this.minSpawnDelay + 1, values[1]);
++        if (values[2] >= 0) this.spawnCount = values[2];
++        if (values[3] >= 0) this.maxNearbyEntities = values[3];
++        if (values[4] >= 0) this.requiredPlayerRange = values[4];
++        if (values[5] >= 0) this.spawnRange = values[5];
++    }
++    // Pulse end - Global spawner values
++
+     public void serverTick(ServerLevel level, BlockPos pos) {
++        this.pulse$applyGlobalValues(); // Pulse - Global spawner values
+         if (spawnCount <= 0 || maxNearbyEntities <= 0) return; // Paper - Ignore impossible spawn tick
+         // Paper start - Configurable mob spawner tick rate
+         if (spawnDelay > 0 && --tickDelay > 0) return;

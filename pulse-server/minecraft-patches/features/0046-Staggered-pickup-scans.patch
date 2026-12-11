@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:36:48 -0600
+Subject: [PATCH] Staggered pickup scans
+
+
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index 371d829519185d1c54a1aef89b8978a3bcb2e2be..ef948c0f02f575fb52af1cf2fca0cdb21cf5e685 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -539,7 +539,10 @@ public abstract class Player extends Avatar implements ContainerUser {
+         this.updateSwingTime();
+         this.yHeadRot = this.getYRot();
+         this.setSpeed((float)this.getAttributeValue(Attributes.MOVEMENT_SPEED));
+-        if (this.getHealth() > 0.0F && !this.isSpectator()) {
++        // Pulse - Staggered pickup scans: the touch scan (items, xp, arrows) queried every entity around every player
++        // every tick; in crowds that is mostly other players. Scan every N ticks, staggered per player.
++        final int pulsePickup = dev.pulsemc.pulse.ConfigManager.pickupInterval;
++        if (this.getHealth() > 0.0F && !this.isSpectator() && (pulsePickup <= 1 || (this.tickCount + this.getId()) % pulsePickup == 0)) {
+             AABB aabb;
+             if (this.isPassenger() && !this.getVehicle().isRemoved()) {
+                 aabb = this.getBoundingBox().minmax(this.getVehicle().getBoundingBox()).inflate(1.0, 0.0, 1.0);

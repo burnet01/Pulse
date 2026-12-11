@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:37:34 -0600
+Subject: [PATCH] Skip same-chunk map updates
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 474ca31f68b3c7219ca297f2a1dce71375f06a31..bf53769a2237cd1610fc333576e6a8081ae4ac14 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -983,6 +983,18 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+             // Paper - rewrite chunk system
+         }
++        // Pulse start - Skip same-chunk map updates
++        // Every movement packet refreshed the player's chunk loader and nearby-player maps. They only change when the
++        // player enters another chunk (the chunk loader also updates itself every tick), so skip same-chunk refreshes
++        // for up to a second.
++        final long pulseChunk = player.chunkPosition().toLong();
++        if (dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && !flag2 && player.pulse$mapsChunk == pulseChunk
++            && net.minecraft.server.MinecraftServer.currentTick - player.pulse$mapsTick < 20) {
++            return;
++        }
++        player.pulse$mapsChunk = pulseChunk;
++        player.pulse$mapsTick = net.minecraft.server.MinecraftServer.currentTick;
++        // Pulse end - Skip same-chunk map updates
+         ca.spottedleaf.moonrise.common.PlatformHooks.get().updateMaps(this.level, player); // Paper - rewrite chunk system
+     }
+ 
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index b56d7d5d758f1070d54903c3ee1505ce82b1c675..dbe5b5d60b82e77b01eddbb4402b6a6b833b6073 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -849,6 +849,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     // is the only writer of the real health, and setMaxHealth only lowers it to a positive cap.
+     public boolean pulse$healthPositive = true;
+     public int pulse$trackerSlot = -1; // Pulse - Tracker seen bits
++    public long pulse$mapsChunk = Long.MIN_VALUE; // Pulse - Skip same-chunk map updates
++    public int pulse$mapsTick; // Pulse - Skip same-chunk map updates
+ 
+     @Override
+     protected boolean pulse$hasHealth() {

@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:41:13 -0600
+Subject: [PATCH] Far viewer throttle
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index bf53769a2237cd1610fc333576e6a8081ae4ac14..ecbcd77d30d2873eb78291ce66b0d333221710c6 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1099,6 +1099,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkStatus().isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
+                 tracker.serverEntity.sendChanges();
+             }
++            if (tracker.pulse$hasStale) tracker.pulse$flushStale(); // Pulse - Far viewer throttle
+         }
+     }
+     // Paper end - optimise entity tracker
+@@ -1375,6 +1376,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 this.pulse$seen = java.util.Arrays.copyOf(this.pulse$seen, Math.max(word + 1, this.pulse$seen.length * 2));
+             }
+             this.pulse$seen[word] |= 1L << slot;
++            this.pulse$clearStale(slot); // Pulse - Far viewer throttle: a new pairing sends the full state
+         }
+ 
+         private void pulse$clearSeen(final ServerPlayer player) {
+@@ -1382,9 +1384,131 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player && (slot >>> 6) < this.pulse$seen.length) {
+                 this.pulse$seen[slot >>> 6] &= ~(1L << slot);
+             }
++            if (slot >= 0) this.pulse$clearStale(slot); // Pulse - Far viewer throttle
+         }
+         // Pulse end - Tracker seen bits
+ 
++        // Pulse start - Far viewer throttle
++        // Player movement is sent to every viewer on every update: O(players^2) packets in crowds. Viewers farther
++        // than far-distance only get every Nth update (staggered per viewer). A viewer that missed a relative move
++        // is marked stale and gets an absolute position sync (whose position equals the server's new delta base, so
++        // later relative moves decode correctly) plus the head rotation instead of its next relative move. When the
++        // player goes quiet, stale viewers are synced to the final state.
++        private long[] pulse$stale = PULSE_NO_BITS;
++        boolean pulse$hasStale;
++        private int pulse$seqTick = Integer.MIN_VALUE;
++        private int pulse$seq;
++
++        private boolean pulse$isStale(final int slot) {
++            final int word = slot >>> 6;
++            return word < this.pulse$stale.length && (this.pulse$stale[word] & (1L << slot)) != 0L;
++        }
++
++        private void pulse$setStale(final int slot) {
++            final int word = slot >>> 6;
++            if (word >= this.pulse$stale.length) {
++                this.pulse$stale = java.util.Arrays.copyOf(this.pulse$stale, Math.max(word + 1, this.pulse$stale.length * 2));
++            }
++            this.pulse$stale[word] |= 1L << slot;
++            this.pulse$hasStale = true;
++        }
++
++        private void pulse$clearStale(final int slot) {
++            final int word = slot >>> 6;
++            if (word < this.pulse$stale.length) {
++                this.pulse$stale[word] &= ~(1L << slot);
++            }
++        }
++
++        private boolean pulse$throttleable(final Packet<?> packet) {
++            return dev.pulsemc.pulse.ConfigManager.farTrackInterval > 1 && this.entity instanceof ServerPlayer
++                && !this.entity.isPassenger() && !this.entity.isVehicle()
++                && (packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Pos
++                    || packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.PosRot
++                    || packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Rot
++                    || packet instanceof net.minecraft.network.protocol.game.ClientboundRotateHeadPacket);
++        }
++
++        private static void pulse$send(final ServerPlayerConnection connection, final Packet<? super ClientGamePacketListener> packet, final boolean fast) {
++            if (fast && connection instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl listener) {
++                listener.pulse$broadcastSend(packet);
++            } else {
++                connection.send(packet);
++            }
++        }
++
++        private void pulse$sendThrottled(final Packet<? super ClientGamePacketListener> packet) {
++            final int tick = net.minecraft.server.MinecraftServer.currentTick;
++            if (this.pulse$seqTick != tick) {
++                this.pulse$seqTick = tick;
++                ++this.pulse$seq;
++            }
++            final boolean isPos = packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket move && move.hasPosition();
++            final int interval = dev.pulsemc.pulse.ConfigManager.farTrackInterval;
++            final double farSq = (double) dev.pulsemc.pulse.ConfigManager.farTrackDistance * dev.pulsemc.pulse.ConfigManager.farTrackDistance;
++            final double ex = this.entity.getX();
++            final double ez = this.entity.getZ();
++            final boolean fast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(packet);
++            Packet<? super ClientGamePacketListener> sync = null;
++            Packet<? super ClientGamePacketListener> head = null;
++            boolean syncFast = false;
++            for (final ServerPlayerConnection connection : this.seenBy) {
++                final ServerPlayer viewer = connection.getPlayer();
++                final int slot = viewer.pulse$trackerSlot;
++                if (slot < 0 || PULSE_SLOT_OWNERS[slot] != viewer) {
++                    pulse$send(connection, packet, fast);
++                    continue;
++                }
++                final double dx = viewer.getX() - ex;
++                final double dz = viewer.getZ() - ez;
++                if (dx * dx + dz * dz > farSq && (this.pulse$seq + slot) % interval != 0) {
++                    this.pulse$setStale(slot);
++                    continue;
++                }
++                if (isPos && this.pulse$isStale(slot)) {
++                    if (sync == null) {
++                        sync = net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket.of(this.entity);
++                        head = new net.minecraft.network.protocol.game.ClientboundRotateHeadPacket(this.entity, net.minecraft.util.Mth.packDegrees(this.entity.getYHeadRot()));
++                        syncFast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(sync);
++                    }
++                    pulse$send(connection, sync, syncFast);
++                    pulse$send(connection, head, syncFast);
++                    this.pulse$clearStale(slot);
++                    continue;
++                }
++                pulse$send(connection, packet, fast); // rotations are absolute: safe for stale viewers too
++            }
++        }
++
++        // Called after sendChanges: once the player sent nothing throttleable for a few ticks, bring stale viewers up to date.
++        void pulse$flushStale() {
++            if (net.minecraft.server.MinecraftServer.currentTick - this.pulse$seqTick < 4) {
++                return;
++            }
++            this.pulse$hasStale = false;
++            Packet<? super ClientGamePacketListener> sync = null;
++            Packet<? super ClientGamePacketListener> head = null;
++            boolean fast = false;
++            for (final ServerPlayerConnection connection : this.seenBy) {
++                final ServerPlayer viewer = connection.getPlayer();
++                final int slot = viewer.pulse$trackerSlot;
++                if (slot < 0 || PULSE_SLOT_OWNERS[slot] != viewer || !this.pulse$isStale(slot)) {
++                    continue;
++                }
++                if (sync == null) {
++                    sync = new net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket(this.entity.getId(),
++                        new net.minecraft.world.entity.PositionMoveRotation(this.serverEntity.pulse$positionBase(), this.entity.getDeltaMovement(), this.entity.getYRot(), this.entity.getXRot()),
++                        this.entity.onGround());
++                    head = new net.minecraft.network.protocol.game.ClientboundRotateHeadPacket(this.entity, net.minecraft.util.Mth.packDegrees(this.entity.getYHeadRot()));
++                    fast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(sync);
++                }
++                pulse$send(connection, sync, fast);
++                pulse$send(connection, head, fast);
++            }
++            java.util.Arrays.fill(this.pulse$stale, 0L);
++        }
++        // Pulse end - Far viewer throttle
++
+         // Pulse start - Parallel entity tracker scan
+         boolean pulse$needsTick;
+ 
+@@ -1561,6 +1685,15 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         @Override
+         public void sendToTrackingPlayers(Packet<? super ClientGamePacketListener> packet) {
++            // Pulse start - Far viewer throttle
++            if (packet instanceof net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket && this.pulse$hasStale) {
++                this.pulse$hasStale = false; // absolute sync to everyone: nobody is stale anymore
++                java.util.Arrays.fill(this.pulse$stale, 0L);
++            } else if (!this.seenBy.isEmpty() && this.pulse$throttleable(packet)) {
++                this.pulse$sendThrottled(packet);
++                return;
++            }
++            // Pulse end - Far viewer throttle
+             // Pulse start - Fast entity broadcast
+             if (!this.seenBy.isEmpty() && dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(packet)) {
+                 for (ServerPlayerConnection serverPlayerConnection : this.seenBy) {
+diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
+index a9e56cf250dd707a61129ad86e37bb35347d785d..ff9e08dc431fa75938fac7d2b169c77dfe81d74a 100644
+--- a/net/minecraft/server/level/ServerEntity.java
++++ b/net/minecraft/server/level/ServerEntity.java
+@@ -59,6 +59,10 @@ public class ServerEntity {
+     private final boolean trackDelta;
+     private final ServerEntity.Synchronizer synchronizer;
+     private final VecDeltaCodec positionCodec = new VecDeltaCodec();
++
++    public net.minecraft.world.phys.Vec3 pulse$positionBase() { // Pulse - Far viewer throttle
++        return this.positionCodec.base;
++    }
+     private byte lastSentYRot;
+     private byte lastSentXRot;
+     private byte lastSentYHeadRot;

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:38:47 -0600
+Subject: [PATCH] Footstep toggles
+
+
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 68a6f2fab6e35e02484241bde762b998f660b245..e38003e1014f75af5175e5cdb1ea185b0b139588 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -975,6 +975,7 @@ public abstract class PlayerList {
+                 if (nearby != null) {
+                     final double radiusSq = radius * radius;
+                     final ServerPlayer[] raw = nearby.getRawDataUnchecked();
++                    final org.bukkit.entity.Entity exceptBukkit = except == null ? null : except.getBukkitEntity();
+                     for (int i = 0, len = nearby.size(); i < len; ++i) {
+                         final ServerPlayer serverPlayer = raw[i];
+                         if (serverPlayer == except) {
+@@ -982,7 +983,7 @@ public abstract class PlayerList {
+                         }
+                         final double d = x - serverPlayer.getX(), d1 = y - serverPlayer.getY(), d2 = z - serverPlayer.getZ();
+                         if (d * d + d1 * d1 + d2 * d2 < radiusSq
+-                            && (except == null || serverPlayer.getBukkitEntity().canSee(except.getBukkitEntity()))) {
++                            && (exceptBukkit == null || serverPlayer.getBukkitEntity().canSee(exceptBukkit))) {
+                             serverPlayer.connection.send(packet);
+                         }
+                     }
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index d5fca1262e480fcea02c9961de1681d7768a40bf..d4c849177350dc71f4ffd8a3d905d37a72976b6d 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -1319,7 +1319,7 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+         this.flyDist += f1;
+         if (this.moveDist > this.nextStep && !blockState.isAir()) {
+             boolean flag = onPos.equals(pos);
+-            boolean flag1 = this.vibrationAndSoundEffectsFromBlock(pos, state, movementEmission.emitsSounds(), flag, movement);
++            boolean flag1 = this.vibrationAndSoundEffectsFromBlock(pos, state, movementEmission.emitsSounds() && (this instanceof net.minecraft.world.entity.player.Player ? dev.pulsemc.pulse.ConfigManager.playerFootsteps : dev.pulsemc.pulse.ConfigManager.mobFootsteps), flag, movement); // Pulse - Footstep toggles
+             if (!flag) {
+                 flag1 |= this.vibrationAndSoundEffectsFromBlock(onPos, blockState, false, movementEmission.emitsEvents(), movement);
+             }
