@@ -19,3 +19,4 @@ upstream
 !.idea/scopes/**
 /bench/run
 /bench/plugin/build
+bench/results.txt

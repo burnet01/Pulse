@@ -31,6 +31,14 @@ public class ConfigManager {
     public static boolean optExplosions = true;
     public static int optExplosionThreshold = 512;
 
+    // Performance - Dynamic activation of brain (aggressive by default)
+    public static boolean dabEnabled = true;
+    public static int dabStartDistance = 12;
+    public static double dabStartDistanceSquared = 144;
+    public static int dabMaxTickFreq = 20;
+    public static int dabActivationDistMod = 8;
+    public static java.util.Set<net.minecraft.world.entity.EntityType<?>> dabBlacklist = java.util.Collections.emptySet();
+
     // Compatibility
     public static boolean emulateEvents = true;
     public static List<String> ignoredPackets = new ArrayList<>();
@@ -103,6 +111,30 @@ public class ConfigManager {
             optExplosionThreshold = new Setting<>(config, "optimization.explosions.block-change-threshold", 512)
                     .validateType(Integer.class)
                     .get();
+
+            // Performance - Dynamic activation of brain
+            dabEnabled = new Setting<>(config, "performance.dab.enabled", true)
+                    .validateType(Boolean.class)
+                    .get();
+            dabStartDistance = new Setting<>(config, "performance.dab.start-distance", 12)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "DAB start distance must be >= 0! Provided: %s")
+                    .get();
+            dabStartDistanceSquared = (double) dabStartDistance * dabStartDistance;
+            dabMaxTickFreq = new Setting<>(config, "performance.dab.max-tick-freq", 20)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "DAB max tick frequency must be >= 1! Provided: %s")
+                    .get();
+            dabActivationDistMod = new Setting<>(config, "performance.dab.activation-dist-mod", 8)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0 && val < 31, "DAB activation-dist-mod must be 0-30! Provided: %s")
+                    .get();
+            java.util.Set<net.minecraft.world.entity.EntityType<?>> blacklist = new java.util.HashSet<>();
+            for (String id : config.getStringList("performance.dab.blacklisted-entities")) {
+                net.minecraft.world.entity.EntityType.byString(id.toLowerCase(java.util.Locale.ROOT)).ifPresentOrElse(blacklist::add,
+                    () -> lastLoadReport.add(mm.deserialize("<yellow>Unknown entity type in performance.dab.blacklisted-entities: " + id)));
+            }
+            dabBlacklist = blacklist;
 
             // Metrics
             metricsEnabled = new Setting<>(config, "metrics.enabled", true)
@@ -273,6 +305,25 @@ public class ConfigManager {
                 # Much faster than sending hundreds of block change packets.
                 block-change-threshold: 512
             
+            
+            # Server-thread performance. Behaviour-changing options are ON by default;
+            # set enabled: false on any of them for vanilla behaviour.
+            performance:
+            
+              # Dynamic activation of brain (Pufferfish-style).
+              # Mobs far from every player run goal/brain AI every N ticks instead of every tick
+              # (movement, navigation and controls still tick every tick).
+              # N = clamp(distanceSquared >> activation-dist-mod, 1, max-tick-freq)
+              dab:
+                enabled: true
+                # Mobs within this many blocks of a player always think every tick.
+                start-distance: 12
+                # Slowest AI rate: once every this many ticks.
+                max-tick-freq: 20
+                # Higher = AI slows down more gradually with distance.
+                activation-dist-mod: 8
+                # Entity ids that always think every tick, e.g. [minecraft:villager]
+                blacklisted-entities: []
             
             # Compatibility & behavior
             compatibility:

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Usage: run-bench.sh <jar> <label> <bots> <mode> [measureSeconds=120] [joinPerSec=50] [setupCommand]
+# Always records a JFR profile of the measured window to run/prof/<label>.jfr; MSPT is sampled every 30s.
+# Starts the server pinned to CPUs 0-7, runs bots pinned to CPUs 8-15, records PulseBench samples, stops the server.
+set -u
+cd "$(dirname "$0")"
+JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-120} RATE=${6:-50} SETUP=${7:-}
+JOIN=$(( BOTS / RATE + 8 ))
+SECS=$(( JOIN + MEASURE ))
+powershell -NoProfile -Command "& '$(cygpath -w "$PWD/start-server.ps1")' -Jar $JAR" > /dev/null
+for i in $(seq 1 180); do grep -q 'Done (' run/server-out.log 2>/dev/null && break; sleep 1; done
+sleep 3
+[ -n "$SETUP" ] && python rcon.py "$SETUP" && sleep 10
+python rcon.py "bench label $LABEL-warmup" > /dev/null
+# Bots pinned to logical CPUs 8-15 (Zen5c cores) so they don't steal from the server.
+powershell -NoProfile -Command "\$p = Start-Process -FilePath java -ArgumentList 'PulseBots.java','127.0.0.1','25565','774','run/reports/generated/reports/packets.json','$BOTS','$RATE','$MODE','$SECS' -NoNewWindow -PassThru -RedirectStandardOutput run/bots-out.log -RedirectStandardError run/bots-err.log; Start-Sleep -Milliseconds 300; foreach (\$c in Get-CimInstance Win32_Process -Filter \"ParentProcessId=\$(\$p.Id)\") { (Get-Process -Id \$c.ProcessId).ProcessorAffinity = [IntPtr]0xFF00 }; \$p.ProcessorAffinity = [IntPtr]0xFF00; \$p.WaitForExit()" &
+BOTPID=$!
+# Measure only after all bots have joined + a short settle.
+sleep $JOIN
+python rcon.py "bench label $LABEL" > /dev/null
+"/c/Program Files/Java/jdk-25.0.2/bin/jcmd" $(cat run/server.pid | tr -cd '0-9') JFR.start name=b settings=profile duration=${MEASURE}s filename="$(cygpath -w "$PWD/run/prof/$LABEL.jfr")" > /dev/null
+wait $BOTPID
+python rcon.py "bench label $LABEL-cooldown" > /dev/null
+python rcon.py stop > /dev/null; sleep 6
+tail -2 run/bots-out.log
+# Tick-weighted summary over the measured window.
+echo "30s samples (avg_ms,p50,p95,p99,max,tps):"
+grep "\[bench\]" run/server-out.log | grep ",$LABEL," | awk -F, '{printf "  %s ms avg | p50 %s p95 %s p99 %s max %s | tps %s | players %s entities %s chunks %s\n", $7,$8,$9,$10,$11,$12,$3,$4,$5}'
+grep "\[bench\]" run/server-out.log | grep ",$LABEL," | awk -F, '{t+=$6; s+=$6*$7; if($9>p95)p95=$9; if($10>p99)p99=$10; pl=$3; en=$4; ch=$5} END {printf "%s players=%d entities=%d chunks=%d ticks=%d avg_mspt=%.2f worst_p95=%.2f worst_p99=%.2f\n", "'$LABEL'", pl, en, ch, t, s/t, p95, p99}' | tee -a results.txt

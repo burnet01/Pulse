@@ -22,6 +22,7 @@ public final class PulseBench extends JavaPlugin implements Listener {
     private PrintWriter csv;
     private final List<Location> cannons = new ArrayList<>();
     private String label = "run";
+    private org.bukkit.scheduler.BukkitTask reportTask;
 
     @Override public void onEnable() {
         getServer().getPluginManager().registerEvents(this, this);
@@ -31,8 +32,8 @@ public final class PulseBench extends JavaPlugin implements Listener {
             csv = new PrintWriter(new FileWriter(p.resolve("results.csv").toFile(), true), true);
             if (fresh) csv.println("time,label,players,entities,chunks,ticks,avg_ms,p50,p95,p99,max,tps");
         } catch (IOException e) { throw new RuntimeException(e); }
-        // Report every 10s
-        Bukkit.getScheduler().runTaskTimer(this, this::report, 200, 200);
+        // Report MSPT every 30s (restarted on each label so samples align with the measured window)
+        reportTask = Bukkit.getScheduler().runTaskTimer(this, this::report, 600, 600);
         // Cannon simulation: every 40 ticks, each cannon spot gets a volley of primed TNT into water.
         Bukkit.getScheduler().runTaskTimer(this, () -> {
             for (Location l : cannons) for (int i = 0; i < 12; i++) l.getWorld().spawn(l, TNTPrimed.class, t -> t.setFuseTicks(20));
@@ -64,7 +65,13 @@ public final class PulseBench extends JavaPlugin implements Listener {
         if (args.length == 0) return false;
         World w = Bukkit.getWorlds().get(0);
         switch (args[0]) {
-            case "label" -> { label = args[1]; count = 0; windowStart = System.currentTimeMillis(); sender.sendMessage("label=" + label); }
+            case "label" -> {
+                report(); // flush the previous label's partial window
+                label = args[1]; count = 0; windowStart = System.currentTimeMillis();
+                reportTask.cancel();
+                reportTask = Bukkit.getScheduler().runTaskTimer(this, this::report, 600, 600);
+                sender.sendMessage("label=" + label);
+            }
             case "factions" -> {
                 int bases = Integer.parseInt(args[1]);
                 Location spawn = w.getSpawnLocation();
