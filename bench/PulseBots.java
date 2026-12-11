@@ -68,9 +68,13 @@ public class PulseBots {
         int seconds = a.length > 7 ? Integer.parseInt(a[7]) : Integer.MAX_VALUE;
         String prefix = a.length > 8 ? a[8] : "bot";
 
+        boolean waitForFullJoin = a.length > 9;
+        AtomicBoolean workloadStarted = new AtomicBoolean(!waitForFullJoin);
         ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor();
-        ticker.scheduleAtFixedRate(() -> { for (Bot b : bots) try { b.tick(); } catch (Throwable t) { b.close("tick " + t); } },
-                50, 50, TimeUnit.MILLISECONDS);
+        ticker.scheduleAtFixedRate(() -> {
+            if (!workloadStarted.get()) return;
+            for (Bot b : bots) try { b.tick(); } catch (Throwable t) { b.close("tick " + t); }
+        }, 50, 50, TimeUnit.MILLISECONDS);
         ticker.scheduleAtFixedRate(() -> System.out.printf("[bots] online=%d failed=%d kicked=%d in=%.1fMB/s%n",
                 online.get(), failed.get(), kicked.get(), bytesIn.getAndSet(0) / 5e6), 5, 5, TimeUnit.SECONDS);
 
@@ -83,11 +87,16 @@ public class PulseBots {
             long wait = target - System.nanoTime();
             if (wait > 0) Thread.sleep(wait / 1_000_000, (int) (wait % 1_000_000));
         }
-        if (a.length > 9) {
+        if (waitForFullJoin) {
             long joinDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Long.parseLong(a[9]));
-            while (online.get() < count && System.nanoTime() < joinDeadline) Thread.sleep(250);
-            if (online.get() < count) {
-                System.err.printf("[bots] join timed out: %d/%d online%n", online.get(), count);
+            while (online.get() < count && kicked.get() == 0 && System.nanoTime() < joinDeadline) {
+                Thread.sleep(250);
+            }
+            if (online.get() == count) {
+                workloadStarted.set(true);
+            } else {
+                System.err.printf("[bots] could not start workload: %d/%d online, %d disconnected%n",
+                        online.get(), count, kicked.get());
                 seconds = 0;
             }
         }

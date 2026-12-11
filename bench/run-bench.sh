@@ -39,7 +39,7 @@ JOIN_DEADLINE=$(( SECONDS + JOIN_TIMEOUT + 30 ))
 while ! grep -q "^\[bots\] online=$BOTS " run/bots-out.log; do
   if ! kill -0 "$BOTPID" 2>/dev/null || [ "$SECONDS" -ge "$JOIN_DEADLINE" ]; then
     echo "BENCHMARK INVALID: failed to reach $BOTS online bots"
-    tail -4 run/bots-out.log run/bots-err.log
+    tail -n 4 run/bots-out.log run/bots-err.log
     wait "$BOTPID"
     python rcon.py stop > /dev/null
     for i in $(seq 1 90); do alive || break; sleep 1; done
