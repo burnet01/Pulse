@@ -327,6 +327,7 @@ public class PulseBuffer implements NetworkBuffer {
                 || type == net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.PosRot.class
                 || type == net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Rot.class
                 || type == net.minecraft.network.protocol.game.ClientboundRotateHeadPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundAnimatePacket.class
                 || type == net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket.class
                 || type == net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket.class
                 || type == net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket.class
