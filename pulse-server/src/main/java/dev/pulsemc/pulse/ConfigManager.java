@@ -70,6 +70,8 @@ public class ConfigManager {
     public static boolean tntMerge = true;
     public static int pickupInterval = 2;
     public static boolean playerFootsteps = true;
+    public static int farTrackDistance = 32;
+    public static int farTrackInterval = 3;
     public static boolean mobFootsteps = true;
     public static int despawnCheckInterval = 4;
     public static boolean ambientSleep = true;
@@ -256,6 +258,14 @@ public class ConfigManager {
             despawnCheckInterval = new Setting<>(config, "performance.entities.despawn-check-interval", 4)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
+                    .get();
+            farTrackDistance = new Setting<>(config, "performance.tracker.far-player-distance", 32)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Far player distance must be >= 0! Provided: %s")
+                    .get();
+            farTrackInterval = new Setting<>(config, "performance.tracker.far-player-interval", 3)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Far player interval must be >= 1! Provided: %s")
                     .get();
             playerFootsteps = new Setting<>(config, "performance.players.footstep-sounds", true)
                     .validateType(Boolean.class)
@@ -625,6 +635,11 @@ public class ConfigManager {
                 # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
                 # 1 = vanilla (every tick).
                 update-interval: 5
+                # Players farther than this many blocks from a viewer send that viewer only every Nth movement update
+                # (with an exact position resync), cutting crowd packet volume roughly by N. Close range is untouched.
+                far-player-distance: 32
+                # 1 = vanilla (every update).
+                far-player-interval: 3
                 # Threads that scan entity/player pairs for range changes in parallel. Adding/removing entities,
                 # events and packets stay on the main thread. 0 = auto (half the CPUs, max 4), 1 = off.
                 threads: 0
