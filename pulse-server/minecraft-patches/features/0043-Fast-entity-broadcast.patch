@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:26:07 -0600
+Subject: [PATCH] Fast entity broadcast
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 45e604c2c6847b2148b0ad826e1453be760e6a31..6af14dabe6fd3127e681836b0ed2c5577265ba5e 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -465,6 +465,20 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         return !this.pulse$outbox.isEmpty();
+     }
+ 
++    // Pulse start - Fast entity broadcast
++    // Main thread, game protocol, nothing queued ahead: the packet goes straight into the outbox, exactly where
++    // send() would put it for these packet types. Otherwise returns false and the caller uses send().
++    public boolean pulse$fastSend(final Packet<?> packet) {
++        if (this.isPending || this.channel == null || !this.channel.isOpen() || this.packetListener == null
++            || this.packetListener.protocol() != ConnectionProtocol.PLAY || !this.pendingActions.isEmpty()) {
++            return false;
++        }
++        this.sentPackets++;
++        this.pulse$outbox.add(new PulseQueued(packet, null));
++        return true;
++    }
++    // Pulse end - Fast entity broadcast
++
+     private void pulse$drainOutbox(final boolean flush) {
+         final java.util.ArrayList<PulseQueued> batch = this.pulse$outbox;
+         if (batch.isEmpty()) {
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 60a618654a2152738db3ff0ce86ca2ebd6dbc0b9..474ca31f68b3c7219ca297f2a1dce71375f06a31 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1549,6 +1549,18 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         @Override
+         public void sendToTrackingPlayers(Packet<? super ClientGamePacketListener> packet) {
++            // Pulse start - Fast entity broadcast
++            if (!this.seenBy.isEmpty() && dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(packet)) {
++                for (ServerPlayerConnection serverPlayerConnection : this.seenBy) {
++                    if (serverPlayerConnection instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl listener) {
++                        listener.pulse$broadcastSend(packet);
++                    } else {
++                        serverPlayerConnection.send(packet);
++                    }
++                }
++                return;
++            }
++            // Pulse end - Fast entity broadcast
+             for (ServerPlayerConnection serverPlayerConnection : this.seenBy) {
+                 serverPlayerConnection.send(packet);
+             }
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index db309690499a007379b05f655c89df69cd67cf48..2b4aaab24983a77e3e9a53c5ce286406fe843a89 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -356,6 +356,17 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+         this.send(packet, null);
+     }
+ 
++    // Pulse start - Fast entity broadcast
++    public final void pulse$broadcastSend(final Packet<?> packet) {
++        if (this.processedDisconnect) {
++            return;
++        }
++        if (this.pulseBuffer == null || !this.pulseBuffer.pulse$fastQueue(packet)) {
++            this.send(packet, null);
++        }
++    }
++    // Pulse end - Fast entity broadcast
++
+     public void send(Packet<?> packet, @Nullable ChannelFutureListener  sendListener) {
+         if (packet == null || this.processedDisconnect) return;
+ 

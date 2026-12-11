@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:32:21 -0600
+Subject: [PATCH] TNT merging
+
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 17178c49a26a872bb703042800ab269e8f3ecd30..b19592269ec4b02a8b96883f02ce6dce6676d0b3 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -879,6 +879,7 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+                         }
+                     }
+                 );
++            if (!this.pulse$tntTicked.isEmpty()) this.pulse$mergeTnt(); // Pulse - TNT merging
+             profilerFiller.popPush("blockEntities");
+             this.tickBlockEntities();
+             profilerFiller.pop();
+@@ -2763,6 +2764,38 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         return i == -1 || this.chunkSource.chunkMap.anyPlayerCloseEnoughTo(pos, i);
+     }
+ 
++    // Pulse start - TNT merging
++    // Cannons fire dozens to hundreds of TNT that end up in exactly the same state. After entities tick, identical
++    // TNT (position, motion, fuse, power, block, portal flag) is merged into one entity that explodes once per merged
++    // TNT. TNT does not collide with or push other TNT, so identical TNT stays identical: same blasts, same timing.
++    public final java.util.ArrayList<net.minecraft.world.entity.item.PrimedTnt> pulse$tntTicked = new java.util.ArrayList<>();
++
++    private record PulseTntKey(double x, double y, double z, double dx, double dy, double dz, int fuse, float power,
++                               boolean usedPortal, net.minecraft.world.level.block.state.BlockState block) {}
++
++    private void pulse$mergeTnt() {
++        final java.util.ArrayList<net.minecraft.world.entity.item.PrimedTnt> ticked = this.pulse$tntTicked;
++        if (ticked.size() > 1) {
++            final java.util.HashMap<PulseTntKey, net.minecraft.world.entity.item.PrimedTnt> seen = new java.util.HashMap<>(ticked.size() * 2);
++            for (int i = 0, len = ticked.size(); i < len; ++i) {
++                final net.minecraft.world.entity.item.PrimedTnt tnt = ticked.get(i);
++                if (tnt.isRemoved() || tnt.isPassenger() || tnt.isVehicle()) {
++                    continue;
++                }
++                final net.minecraft.world.phys.Vec3 motion = tnt.getDeltaMovement();
++                final PulseTntKey key = new PulseTntKey(tnt.getX(), tnt.getY(), tnt.getZ(), motion.x, motion.y, motion.z,
++                    tnt.getFuse(), tnt.explosionPower, tnt.pulse$usedPortal(), tnt.getBlockState());
++                final net.minecraft.world.entity.item.PrimedTnt into = seen.putIfAbsent(key, tnt);
++                if (into != null && (long) into.pulse$stack + tnt.pulse$stack <= 100_000L) {
++                    into.pulse$stack += tnt.pulse$stack;
++                    tnt.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.MERGE);
++                }
++            }
++        }
++        ticked.clear();
++    }
++    // Pulse end - TNT merging
++
+     // Pulse start - Local nearest player lookups
+     // getNearestPlayer scanned every player in the world. Spawn attempts, despawn checks and many goals call it per
+     // mob per tick: O(mobs x players). Players outside the position chunk's GENERAL_SMALL list (square, 10 chunk
+diff --git a/net/minecraft/world/entity/item/PrimedTnt.java b/net/minecraft/world/entity/item/PrimedTnt.java
+index 5dccf56d19dd217ec4b18a390779f0da0c428b98..0dae88fbc83762d06772308e5fdb47506fb8a426 100644
+--- a/net/minecraft/world/entity/item/PrimedTnt.java
++++ b/net/minecraft/world/entity/item/PrimedTnt.java
+@@ -57,6 +57,15 @@ public class PrimedTnt extends Entity implements TraceableEntity {
+     public @Nullable EntityReference<LivingEntity> owner;
+     private boolean usedPortal;
+     public float explosionPower = 4.0F;
++    // Pulse start - TNT merging
++    // Number of identical TNT merged into this entity (same position, motion, fuse, power and block). It explodes
++    // this many times, so cannons behave the same while only one entity is ticked, collided and tracked.
++    public int pulse$stack = 1;
++
++    public boolean pulse$usedPortal() {
++        return this.usedPortal;
++    }
++    // Pulse end - TNT merging
+     public boolean isIncendiary = false; // CraftBukkit
+ 
+     public PrimedTnt(EntityType<? extends PrimedTnt> type, Level level) {
+@@ -121,7 +130,9 @@ public class PrimedTnt extends Entity implements TraceableEntity {
+             // CraftBukkit start - Need to reverse the order of the explosion and the entity death so we have a location for the event
+             //this.discard();
+             if (!this.level().isClientSide()) {
++                for (int pulseCount = Math.max(1, this.pulse$stack); pulseCount > 0; --pulseCount) { // Pulse - TNT merging
+                 this.explode();
++                } // Pulse - TNT merging
+             }
+             this.discard(EntityRemoveEvent.Cause.EXPLODE); // CraftBukkit - add Bukkit remove cause
+             // CraftBukkit end
+@@ -131,6 +142,7 @@ public class PrimedTnt extends Entity implements TraceableEntity {
+                 this.level().addParticle(ParticleTypes.SMOKE, this.getX(), this.getY() + 0.5, this.getZ(), 0.0, 0.0, 0.0);
+             }
+         }
++        if (!this.isRemoved() && dev.pulsemc.pulse.ConfigManager.tntMerge && this.level() instanceof ServerLevel pulseLevel) pulseLevel.pulse$tntTicked.add(this); // Pulse - TNT merging
+         // Paper start - Option to prevent TNT from moving in water
+         if (!this.isRemoved() && this.wasTouchingWater && this.level().paperConfig().fixes.preventTntFromMovingInWater) {
+             this.hurtMarked = true;
+@@ -171,6 +183,7 @@ public class PrimedTnt extends Entity implements TraceableEntity {
+         }
+ 
+         EntityReference.store(this.owner, output, "owner");
++        if (this.pulse$stack > 1) output.putInt("pulse_stack", this.pulse$stack); // Pulse - TNT merging
+     }
+ 
+     @Override
+@@ -179,6 +192,7 @@ public class PrimedTnt extends Entity implements TraceableEntity {
+         this.setBlockState(input.read("block_state", BlockState.CODEC).orElse(DEFAULT_BLOCK_STATE));
+         this.explosionPower = Mth.clamp(input.getFloatOr("explosion_power", 4.0F), 0.0F, 128.0F);
+         this.owner = EntityReference.read(input, "owner");
++        this.pulse$stack = Math.max(1, input.getIntOr("pulse_stack", 1)); // Pulse - TNT merging
+     }
+ 
+     @Override
