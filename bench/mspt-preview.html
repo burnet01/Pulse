@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pulse / MSPT preview</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1118;--panel:#111a24;--edge:#263441;--ink:#edf4f8;--muted:#a2b4c3;--mint:#86efbd;--blue:#80bdf5}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 80% 0%,#152c32,transparent 44%),var(--bg);color:var(--ink);font:15px/1.55 "Segoe UI",system-ui,sans-serif}
+main{width:min(1120px,calc(100% - 40px));margin:44px auto 56px}
+header{display:flex;justify-content:space-between;align-items:end;gap:20px;margin-bottom:26px}
+.brand{display:flex;align-items:center;gap:9px;color:var(--mint);font-weight:700;letter-spacing:.15em;text-transform:uppercase;font-size:12px}
+.brand svg{width:23px;height:19px}
+h1{font-size:clamp(36px,6vw,64px);line-height:1.02;letter-spacing:-.055em;margin:10px 0 0}
+header p{margin:0 0 2px;color:var(--muted);max-width:290px}
+.grid{display:grid;grid-template-columns:minmax(250px, .85fr) minmax(0,1.55fr);gap:16px}
+.card{border:1px solid var(--edge);border-radius:20px;background:var(--panel);padding:24px}
+h2{font-size:18px;margin:0 0 17px;letter-spacing:-.02em}
+label{display:block;font-weight:600;margin:0 0 5px}
+select,input[type=number]{width:100%;min-height:43px;background:#0b131c;color:var(--ink);border:1px solid #3b4d5d;border-radius:9px;padding:8px 12px;font:inherit}
+.field+.field{margin-top:14px}
+:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.hint,summary,.caption{color:var(--muted);font-size:13px}
+.hint{margin:7px 0 0}
+.result{display:flex;justify-content:space-between;align-items:start;gap:10px}
+.value{font-size:clamp(48px,7vw,78px);font-weight:750;line-height:1;letter-spacing:-.075em;font-variant-numeric:tabular-nums}
+.unit{font-size:15px;letter-spacing:0;color:var(--muted);margin-left:9px}
+.status{border:1px solid #3a725e;color:var(--mint);padding:4px 9px;border-radius:20px;font-size:12px;white-space:nowrap}
+.status[data-kind="estimate"]{color:#ffda9b;border-color:#816843}
+.status[data-kind="none"]{color:var(--muted);border-color:var(--edge)}
+.summary{margin:11px 0 21px;color:var(--muted);min-height:24px}
+.bar{display:grid;grid-template-columns:100px 1fr auto;gap:10px;align-items:center;margin:10px 0;font-size:13px}
+.track{height:12px;background:#202d38;border-radius:5px;overflow:hidden}
+.fill{height:100%;width:0;background:var(--mint);border-radius:5px;transition:width .2s}
+.base{background:var(--blue)}
+.delta{margin:14px 0 0;color:var(--mint);font-weight:600;min-height:23px}
+figure{margin:16px 0 0}
+.chart{display:block;width:100%;height:auto;border-radius:13px}
+details{margin-top:16px}
+summary{cursor:pointer}
+.caption{margin:8px 0 0}
+@media(max-width:680px){main{width:calc(100% - 24px);margin-top:24px}header{display:block}header p{margin-top:10px}.grid{grid-template-columns:1fr}.card{padding:18px}.bar{grid-template-columns:82px 1fr auto}}
+@media(prefers-reduced-motion:reduce){.fill{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><div class="brand"><svg viewBox="0 0 24 20" fill="none" aria-hidden="true"><path d="M1 11h5l3-8 4 14 3-6h7" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>Pulse</div><h1>MSPT preview</h1></div>
+  <p>Compare a workload with the recorded laptop benchmarks.</p>
+</header>
+<div class="grid">
+  <section class="card" aria-labelledby="controls">
+    <h2 id="controls">Scenario</h2>
+    <div class="field"><label for="workload">Workload</label><select id="workload"></select></div>
+    <div class="field"><label for="action">Server setup</label><select id="action"></select></div>
+    <div class="field"><label for="players">Players</label><input id="players" type="number" min="1" max="2000" step="1" inputmode="numeric" aria-describedby="coverage"><p class="hint" id="coverage"></p></div>
+    <div class="field"><label for="reference">Compare with</label><select id="reference"></select></div>
+  </section>
+  <section class="card" aria-labelledby="output" aria-live="polite">
+    <h2 id="output">Tick time</h2>
+    <div class="result"><div class="value"><span id="value"></span><span class="unit">MSPT</span></div><span id="status" class="status"></span></div>
+    <p class="summary" id="summary"></p>
+    <div class="bar"><span>Scenario</span><div class="track"><div class="fill" id="scenario-bar"></div></div><strong id="scenario-number"></strong></div>
+    <div class="bar"><span>Benchmark</span><div class="track"><div class="fill base" id="benchmark-bar"></div></div><strong id="benchmark-number"></strong></div>
+    <p class="delta" id="delta"></p>
+    <p class="hint">Lower MSPT is better. The tick budget for 20 TPS is 50 ms.</p>
+  </section>
+</div>
+<figure class="card">
+  <h2>Recorded benchmark chart</h2>
+  <img class="chart" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMwIiBoZWlnaHQ9IjU1MiIgdmlld0JveD0iMCAwIDExMzAgNTUyIiByb2xlPSJpbWciIGFyaWEtbGFiZWxsZWRieT0idGl0bGUgZGVzYyI+DQo8dGl0bGUgaWQ9InRpdGxlIj5QdWxzZSBiZW5jaG1hcmsgcmVzdWx0czwvdGl0bGU+DQo8ZGVzYyBpZD0iZGVzYyI+QXZlcmFnZSBtaWxsaXNlY29uZHMgcGVyIHRpY2sgYnkgd29ya2xvYWQuIFBhcmFsbGVsIHBsYXllciB0aWNraW5nIHdpdGggYXN5bmMgbWVsZWUgcHJvYmVzIGF2ZXJhZ2VkIDE5LjY5IE1TUFQgYW5kIHN1c3RhaW5lZCAyMCBUUFMgYXQgMSwwMDAgcGxheWVycyBhY3Jvc3MgdGhyZWUgd29ybGRzLjwvZGVzYz4NCjxyZWN0IHdpZHRoPSIxMTMwIiBoZWlnaHQ9IjU1MiIgcng9IjIyIiBmaWxsPSIjMTAxYjJhIi8+DQo8dGV4dCB4PSIzMiIgeT0iNTQiIGZpbGw9IiNkZmViZmEiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIzMCIgZm9udC13ZWlnaHQ9IjcwMCIgdGV4dC1hbmNob3I9InN0YXJ0Ij5QdWxzZSBiZW5jaG1hcmsgcmVzdWx0czwvdGV4dD4NCjx0ZXh0IHg9IjMyIiB5PSI4NCIgZmlsbD0iI2FkYzBkNiIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjE2IiBmb250LXdlaWdodD0iNDAwIiB0ZXh0LWFuY2hvcj0ic3RhcnQiPkF2ZXJhZ2UgTVNQVCAgPyAgTGFwdG9wIG9uIEFDICA/ICBTaW11bGF0aW9uIGRpc3RhbmNlIDYgID8gIExvd2VyIGlzIGJldHRlcjwvdGV4dD4NCjxyZWN0IHg9IjU1NSIgeT0iMTMzIiB3aWR0aD0iOTAiIGhlaWdodD0iMzIzIiByeD0iNyIgZmlsbD0iIzIwM2UzZSIvPg0KPHRleHQgeD0iNjAwLjAiIHk9IjEyMyIgZmlsbD0iIzlkZTljNyIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjEzIiBmb250LXdlaWdodD0iNjAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj4xLDAwMC1wbGF5ZXIgZ29hbDwvdGV4dD4NCjxwYXRoIGQ9Ik0zNzUsMTQwIFY0NTYiIHN0cm9rZT0iIzMzNDc1YiIvPg0KPHRleHQgeD0iMzc1IiB5PSI0ODEiIGZpbGw9IiNhZGMwZDYiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZm9udC13ZWlnaHQ9IjQwMCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+MDwvdGV4dD4NCjxwYXRoIGQ9Ik00NjUsMTQwIFY0NTYiIHN0cm9rZT0iIzMzNDc1YiIvPg0KPHRleHQgeD0iNDY1IiB5PSI0ODEiIGZpbGw9IiNhZGMwZDYiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZm9udC13ZWlnaHQ9IjQwMCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+NTwvdGV4dD4NCjxwYXRoIGQ9Ik01NTUsMTQwIFY0NTYiIHN0cm9rZT0iIzMzNDc1YiIvPg0KPHRleHQgeD0iNTU1IiB5PSI0ODEiIGZpbGw9IiNhZGMwZDYiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZm9udC13ZWlnaHQ9IjQwMCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+MTA8L3RleHQ+DQo8cGF0aCBkPSJNNjQ1LDE0MCBWNDU2IiBzdHJva2U9IiMzMzQ3NWIiLz4NCjx0ZXh0IHg9IjY0NSIgeT0iNDgxIiBmaWxsPSIjYWRjMGQ2IiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTQiIGZvbnQtd2VpZ2h0PSI0MDAiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjE1PC90ZXh0Pg0KPHBhdGggZD0iTTczNSwxNDAgVjQ1NiIgc3Ryb2tlPSIjMzM0NzViIi8+DQo8dGV4dCB4PSI3MzUiIHk9IjQ4MSIgZmlsbD0iI2FkYzBkNiIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjE0IiBmb250LXdlaWdodD0iNDAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj4yMDwvdGV4dD4NCjxwYXRoIGQ9Ik04MjUsMTQwIFY0NTYiIHN0cm9rZT0iIzMzNDc1YiIvPg0KPHRleHQgeD0iODI1IiB5PSI0ODEiIGZpbGw9IiNhZGMwZDYiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZm9udC13ZWlnaHQ9IjQwMCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+MjU8L3RleHQ+DQo8cGF0aCBkPSJNOTE1LDE0MCBWNDU2IiBzdHJva2U9IiMzMzQ3NWIiLz4NCjx0ZXh0IHg9IjkxNSIgeT0iNDgxIiBmaWxsPSIjYWRjMGQ2IiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTQiIGZvbnQtd2VpZ2h0PSI0MDAiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjMwPC90ZXh0Pg0KPHBhdGggZD0iTTEwMDUsMTQwIFY0NTYiIHN0cm9rZT0iIzMzNDc1YiIvPg0KPHRleHQgeD0iMTAwNSIgeT0iNDgxIiBmaWxsPSIjYWRjMGQ2IiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTQiIGZvbnQtd2VpZ2h0PSI0MDAiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjM1PC90ZXh0Pg0KPHRleHQgeD0iMzIiIHk9IjE2OCIgZmlsbD0iI2RmZWJmYSIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjE3IiBmb250LXdlaWdodD0iNDAwIiB0ZXh0LWFuY2hvcj0ic3RhcnQiPjEwMCAgPyAgQ3Jvd2Q8L3RleHQ+DQo8cmVjdCB4PSIzNzUiIHk9IjE1MCIgd2lkdGg9IjYwLjY2IiBoZWlnaHQ9IjI1IiByeD0iNSIgZmlsbD0iIzYwYWJkOSIvPg0KPHRleHQgeD0iNDQ2LjY2IiB5PSIxNjgiIGZpbGw9IiNkZmViZmEiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNiIgZm9udC13ZWlnaHQ9IjcwMCIgdGV4dC1hbmNob3I9InN0YXJ0Ij4zLjM3PC90ZXh0Pg0KPHRleHQgeD0iMzIiIHk9IjIxMCIgZmlsbD0iI2RmZWJmYSIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjE3IiBmb250LXdlaWdodD0iNDAwIiB0ZXh0LWFuY2hvcj0ic3RhcnQiPjMwMCAgPyAgRmFjdGlvbnMsIEFJIG9uPC90ZXh0Pg0KPHJlY3QgeD0iMzc1IiB5PSIxOTIiIHdpZHRoPSIxMjYuMTgiIGhlaWdodD0iMjUiIHJ4PSI1IiBmaWxsPSIjNjBhYmQ5Ii8+DQo8dGV4dCB4PSI1MTIuMTgwMDAwMDAwMDAwMSIgeT0iMjEwIiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTYiIGZvbnQtd2VpZ2h0PSI3MDAiIHRleHQtYW5jaG9yPSJzdGFydCI+Ny4wMTwvdGV4dD4NCjx0ZXh0IHg9IjMyIiB5PSIyNTIiIGZpbGw9IiNkZmViZmEiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNyIgZm9udC13ZWlnaHQ9IjQwMCIgdGV4dC1hbmNob3I9InN0YXJ0Ij4zMDAgID8gIFNwcmVhZCwgb25lIHdvcmxkPC90ZXh0Pg0KPHJlY3QgeD0iMzc1IiB5PSIyMzQiIHdpZHRoPSIxMzkuODYiIGhlaWdodD0iMjUiIHJ4PSI1IiBmaWxsPSIjNjBhYmQ5Ii8+DQo8dGV4dCB4PSI1MjUuODYiIHk9IjI1MiIgZmlsbD0iI2RmZWJmYSIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjE2IiBmb250LXdlaWdodD0iNzAwIiB0ZXh0LWFuY2hvcj0ic3RhcnQiPjcuNzc8L3RleHQ+DQo8dGV4dCB4PSIzMiIgeT0iMjk0IiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTciIGZvbnQtd2VpZ2h0PSI0MDAiIHRleHQtYW5jaG9yPSJzdGFydCI+MzAwICA/ICBGYWN0aW9ucywgdGhyZWUgcGFyYWxsZWwgd29ybGRzPC90ZXh0Pg0KPHJlY3QgeD0iMzc1IiB5PSIyNzYiIHdpZHRoPSIxMjIuNDAiIGhlaWdodD0iMjUiIHJ4PSI1IiBmaWxsPSIjNjBhYmQ5Ii8+DQo8dGV4dCB4PSI1MDguNCIgeT0iMjk0IiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTYiIGZvbnQtd2VpZ2h0PSI3MDAiIHRleHQtYW5jaG9yPSJzdGFydCI+Ni44MDwvdGV4dD4NCjx0ZXh0IHg9IjMyIiB5PSIzMzYiIGZpbGw9IiNkZmViZmEiIGZvbnQtZmFtaWx5PSJTZWdvZSBVSSwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNyIgZm9udC13ZWlnaHQ9IjQwMCIgdGV4dC1hbmNob3I9InN0YXJ0Ij41MDAgID8gIENyb3dkPC90ZXh0Pg0KPHJlY3QgeD0iMzc1IiB5PSIzMTgiIHdpZHRoPSIyMjkuMzIiIGhlaWdodD0iMjUiIHJ4PSI1IiBmaWxsPSIjNjBhYmQ5Ii8+DQo8dGV4dCB4PSI2MTUuMzE5OTk5OTk5OTk5OSIgeT0iMzM2IiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTYiIGZvbnQtd2VpZ2h0PSI3MDAiIHRleHQtYW5jaG9yPSJzdGFydCI+MTIuNzQ8L3RleHQ+DQo8dGV4dCB4PSIzMiIgeT0iMzc4IiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTciIGZvbnQtd2VpZ2h0PSI3MDAiIHRleHQtYW5jaG9yPSJzdGFydCI+MSwwMDAgID8gIFNwcmVhZCwgcGFyYWxsZWwgd29ybGRzIG9ubHk8L3RleHQ+DQo8cmVjdCB4PSIzNzUiIHk9IjM2MCIgd2lkdGg9IjU2NS43NCIgaGVpZ2h0PSIyNSIgcng9IjUiIGZpbGw9IiNmYWMxNmUiLz4NCjx0ZXh0IHg9Ijk1MS43NCIgeT0iMzc4IiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTYiIGZvbnQtd2VpZ2h0PSI3MDAiIHRleHQtYW5jaG9yPSJzdGFydCI+MzEuNDM8L3RleHQ+DQo8dGV4dCB4PSIzMiIgeT0iNDIwIiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTciIGZvbnQtd2VpZ2h0PSI3MDAiPjEsMDAwICA/ICBTcHJlYWQsIHBhcmFsbGVsIHRpY2tzIGFuZCBtZWxlZSBwcm9iZXM8L3RleHQ+DQo8cmVjdCB4PSIzNzUiIHk9IjQwMiIgd2lkdGg9IjM1NC40MiIgaGVpZ2h0PSIyNSIgcng9IjUiIGZpbGw9IiM3NWQ3YjMiLz4NCjx0ZXh0IHg9Ijc0MC40MiIgeT0iNDIwIiBmaWxsPSIjZGZlYmZhIiBmb250LWZhbWlseT0iU2Vnb2UgVUksIHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTYiIGZvbnQtd2VpZ2h0PSI3MDAiPjE5LjY5PC90ZXh0Pg0KPHRleHQgeD0iMzIiIHk9IjUyMSIgZmlsbD0iI2FkYzBkNiIgZm9udC1mYW1pbHk9IlNlZ29lIFVJLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjE1IiBmb250LXdlaWdodD0iNDAwIiB0ZXh0LWFuY2hvcj0ic3RhcnQiPjEsMDAwIHNwcmVhZCAgPyAgMTkuNjkgYXZnIE1TUFQgID8gIDI3LjMxIHA5NSAgPyAgMjAuMDAgVFBTICA/ICBObyBraWNrczwvdGV4dD4NCjwvc3ZnPg==" alt="Recorded MSPT by workload. The 1,000-player spread benchmark with parallel player ticks and melee probes averaged 19.69 MSPT.">
+  <details><summary>How estimates work</summary><p class="caption">Exact matches show recorded values. The uncapped crowd estimate uses linear interpolation between the 100- and 500-player chart points, which came from different builds. Other setups have a single anchor, so the preview leaves unsupported player counts blank. Comparisons across workloads or builds are descriptive.</p></details>
+</figure>
+</main>
+<script>
+const benchmarks = {
+  crowd100: { label: '100 players / Crowd', players: 100, mspt: 3.37 },
+  factions: { label: '300 players / Factions, AI on', players: 300, mspt: 7.01 },
+  spread300: { label: '300 players / Spread, one world', players: 300, mspt: 7.77 },
+  factionsParallel: { label: '300 players / Factions, parallel worlds', players: 300, mspt: 6.80 },
+  crowd500: { label: '500 players / Crowd', players: 500, mspt: 12.74 },
+  spreadBaseline: { label: '1,000 players / Spread, parallel worlds', players: 1000, mspt: 31.43 },
+  spreadPlayerTicks: { label: '1,000 players / Parallel player ticks', players: 1000, mspt: 21.36 },
+  spreadNarrow: { label: '1,000 players / Narrower tracker', players: 1000, mspt: 21.05 },
+  spreadMelee: { label: '1,000 players / Async melee probes', players: 1000, mspt: 19.69 }
+};
+
+const workloads = {
+  spread: { label: 'Spread out', actions: {
+    spreadMelee: { label: 'Parallel players + tracker + melee probes', anchors: ['spreadMelee'], reference: 'spreadBaseline' },
+    spreadNarrow: { label: 'Parallel players + narrower tracker', anchors: ['spreadNarrow'], reference: 'spreadBaseline' },
+    spreadPlayerTicks: { label: 'Parallel world and player ticks', anchors: ['spreadPlayerTicks'], reference: 'spreadBaseline' },
+    spreadBaseline: { label: 'Parallel world ticks', anchors: ['spreadBaseline'], reference: 'spreadBaseline' },
+    spread300: { label: 'One world', anchors: ['spread300'], reference: 'spread300' }
+  }},
+  crowd: { label: 'Crowd at spawn', actions: {
+    uncapped: { label: 'Uncapped crowd', anchors: ['crowd100', 'crowd500'], reference: 'crowd500' }
+  }},
+  factions: { label: 'Factions', actions: {
+    factions: { label: 'AI on', anchors: ['factions'], reference: 'factions' },
+    factionsParallel: { label: 'Three parallel worlds', anchors: ['factionsParallel'], reference: 'factions' }
+  }}
+};
+
+const get = id => document.getElementById(id);
+const workload = get('workload');
+const action = get('action');
+const players = get('players');
+const reference = get('reference');
+const number = new Intl.NumberFormat('en-US');
+
+function options(select, items) {
+  select.replaceChildren(...Object.entries(items).map(([id, item]) => new Option(item.label, id)));
+}
+
+function estimate(count, anchors) {
+  const match = anchors.find(point => point.players === count);
+  if (match) return { value: match.mspt, kind: 'measured' };
+  const upper = anchors.findIndex(point => point.players > count);
+  if (upper < 1) return null;
+  const low = anchors[upper - 1];
+  const high = anchors[upper];
+  return { value: low.mspt + (high.mspt - low.mspt) * (count - low.players) / (high.players - low.players), kind: 'estimate' };
+}
+
+function currentSetup() {
+  return workloads[workload.value].actions[action.value];
+}
+
+function render() {
+  const setup = currentSetup();
+  const anchors = setup.anchors.map(key => benchmarks[key]);
+  const count = players.valueAsNumber;
+  const comparison = benchmarks[reference.value];
+  const result = Number.isInteger(count) ? estimate(count, anchors) : null;
+  const kind = result?.kind ?? 'none';
+  const value = result?.value;
+  const format = mspt => mspt == null ? '—' : mspt.toFixed(2);
+  get('value').textContent = format(value);
+  get('status').dataset.kind = kind;
+  get('status').textContent = { measured: 'Measured', estimate: 'Interpolated', none: 'No estimate' }[kind];
+  get('coverage').textContent = anchors.length === 1
+    ? 'Recorded at ' + number.format(anchors[0].players) + ' players.'
+    : 'Estimate range: ' + anchors.map(point => number.format(point.players)).join('–') + ' players.';
+  get('summary').textContent = kind === 'measured' ? number.format(count) + ' players at this setup’s recorded benchmark.'
+    : kind === 'estimate' ? 'Straight-line estimate between two recorded crowd runs.'
+    : 'This setup has no benchmark coverage for the selected player count.';
+  const scale = Math.max(50, comparison.mspt, value ?? 0);
+  get('scenario-bar').style.width = 100 * (value ?? 0) / scale + '%';
+  get('benchmark-bar').style.width = 100 * comparison.mspt / scale + '%';
+  get('scenario-number').textContent = format(value);
+  get('benchmark-number').textContent = format(comparison.mspt);
+  const difference = value == null ? null : value - comparison.mspt;
+  get('delta').textContent = difference == null ? '' : difference === 0 ? 'Matches the selected benchmark'
+    : format(Math.abs(difference)) + ' MSPT ' + (difference < 0 ? 'lower' : 'higher') + ' than the selected benchmark';
+}
+
+function selectSetup() {
+  const setup = currentSetup();
+  players.value = benchmarks[setup.anchors.at(-1)].players;
+  reference.value = setup.reference;
+  render();
+}
+
+function selectWorkload() {
+  options(action, workloads[workload.value].actions);
+  selectSetup();
+}
+
+options(workload, workloads);
+options(reference, benchmarks);
+workload.addEventListener('change', selectWorkload);
+action.addEventListener('change', selectSetup);
+players.addEventListener('input', render);
+reference.addEventListener('change', render);
+selectWorkload();
+</script>
+</body>
+</html>
