@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 10:07:33 -0600
+Subject: [PATCH] Stagger idle mob goal acquisition
+
+Goal selection scans for inactive goals every other tick. Resting ground mobs without a target or active navigation can skip alternating acquisition scans, keeping running goals, cleanup, target selection, movement and controls at their usual cadence. The default-enabled toggle is performance.entities.stagger-idle-mob-goals.
+
+diff --git a/net/minecraft/world/entity/Mob.java b/net/minecraft/world/entity/Mob.java
+index 64e2720812350b46c0c270c0979bd498f55041a4..6ee1ee2cbf74fe0fa243ce73d77268e0f969f78f 100644
+--- a/net/minecraft/world/entity/Mob.java
++++ b/net/minecraft/world/entity/Mob.java
+@@ -859,7 +859,17 @@ public abstract class Mob extends LivingEntity implements EquipmentUser, Leashab
+             this.targetSelector.tick();
+             profilerFiller.pop();
+             profilerFiller.push("goalSelector");
+-            this.goalSelector.tick();
++            // Pulse start - Stagger idle mob goal acquisition
++            if ((i & 2) != 0 && this.tickCount > 1 && dev.pulsemc.pulse.ConfigManager.staggerIdleMobGoals
++                && this.goalSelector.getClass() == GoalSelector.class
++                && this.getTarget() == null && this.onGround() && this.hurtTime == 0
++                && !this.isInWater() && !this.isInLava() && !this.isPassenger() && !this.isVehicle() && !this.isLeashed()
++                && this.navigation.isDone() && !dev.pulsemc.pulse.ConfigManager.dabBlacklist.contains(this.getType())) {
++                this.goalSelector.pulse$tick(false);
++            } else {
++                this.goalSelector.tick();
++            }
++            // Pulse end - Stagger idle mob goal acquisition
+             profilerFiller.pop();
+         }
+         } // Pulse - Dynamic activation of brain
+diff --git a/net/minecraft/world/entity/ai/goal/GoalSelector.java b/net/minecraft/world/entity/ai/goal/GoalSelector.java
+index 859b859d29b637200cf7c9a0bd52d9f712413e3d..5e00beb7cad166634102eda84352b275621607a9 100644
+--- a/net/minecraft/world/entity/ai/goal/GoalSelector.java
++++ b/net/minecraft/world/entity/ai/goal/GoalSelector.java
+@@ -82,6 +82,11 @@ public class GoalSelector {
+     }
+ 
+     public void tick() {
++        this.pulse$tick(true); // Pulse - Stagger idle mob goal acquisition
++    }
++
++    // Pulse - Stagger idle mob goal acquisition
++    public final void pulse$tick(boolean acquireGoals) {
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("goalCleanup");
+ 
+@@ -93,6 +98,10 @@ public class GoalSelector {
+ 
+         this.lockedFlags.entrySet().removeIf(entry -> !entry.getValue().isRunning());
+         profilerFiller.pop();
++        if (!acquireGoals) { // Pulse - Stagger idle mob goal acquisition
++            this.tickRunningGoals(true);
++            return;
++        }
+         profilerFiller.push("goalUpdate");
+ 
+         for (WrappedGoal wrappedGoalx : this.availableGoals) {
