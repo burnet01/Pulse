@@ -26,3 +26,15 @@ index 7f13122b90cab02a0d93f53666d3eb29d319e00e..443c58cb6f38eb94d900039a41289775
                  // Paper end - Configurable entity tracking range by Y
                  // CraftBukkit start - respect vanish API
                  // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 1279f21cfc5465d109efd279ad3b5166bdefb7f6..f90f316f3dd1079f6c78c4784add8fdf6a6f33d0 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -381,6 +381,7 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+     // Paper start - EAR 2
+     public final boolean defaultActivationState;
+     public long activatedTick = Integer.MIN_VALUE;
++    public it.unimi.dsi.fastutil.ints.@org.jspecify.annotations.Nullable Int2IntOpenHashMap pulse$cullCache; // Pulse - Raytrace entity culling: viewer id -> (+visible / -hidden) until tick
+     public boolean isTemporarilyActive;
+     // Pulse start - Dynamic activation of brain
+     public int pulse$activatedPriority = 1; // run AI every N ticks; refreshed by ActivationRange each tick
