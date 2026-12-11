@@ -69,6 +69,7 @@ public final class StartupOptimizer {
     private static final List<Tweak> PAPER_WORLD = List.of(
         new Tweak("chunks.prevent-moving-into-unloaded-chunks", "false", true),
         new Tweak("entities.behavior.disable-chest-cat-detection", "false", true),
+        new Tweak("tick-rates.container-update", "1", 2),
         new Tweak("entities.spawning.non-player-arrow-despawn-rate", "default", 60),
         new Tweak("entities.spawning.creative-arrow-despawn-rate", "default", 60),
         new Tweak("chunks.entity-per-chunk-save-limit.arrow", "-1", 16),

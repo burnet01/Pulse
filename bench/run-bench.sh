@@ -9,6 +9,7 @@ set -u
 cd "$(dirname "$0")"
 JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-90} RATE=${6:-50} SETUP=${7:-}
 JOIN=$(( BOTS / RATE + 15 ))
+[ "$MODE" = spread ] && JOIN=$(( JOIN + 20 ))  # bots walk up to 150 blocks to their homes first
 SECS=$(( JOIN + MEASURE + 20 ))  # bots outlive the measured window (rcon/jfr latency + final sample)
 # Every run starts from the same world snapshot (terrain already generated along the bot paths, no saved
 # player positions), so runs are comparable. Create it once with: ./run-bench.sh --snapshot

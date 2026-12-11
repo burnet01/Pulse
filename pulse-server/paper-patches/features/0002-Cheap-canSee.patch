@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:52:57 -0600
+Subject: [PATCH] Cheap canSee
+
+
+diff --git a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
+index 225a88c6976de91b9115471e7942e5585e392ec4..ff532d0447ede050648b41b29ed950607bb5b39b 100644
+--- a/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
++++ b/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java
+@@ -235,6 +235,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+     private boolean hasPlayedBefore = false;
+     private final ConversationTracker conversationTracker = new ConversationTracker();
+     private final Map<UUID, Set<WeakReference<Plugin>>> invertedVisibilityEntities = new HashMap<>();
++    // Pulse - Cheap canSee: until any plugin hides/shows an entity for a player, visibility is just the default.
++    // canSee runs for every receiver of every sound/effect broadcast, so skip the per-player map lookup until then.
++    private static volatile boolean PULSE_ANY_INVERTED = false;
+     private final Set<UUID> unlistedEntities = new HashSet<>(); // Paper - Add Listing API for Player
+     private static final WeakHashMap<Plugin, WeakReference<Plugin>> pluginWeakReferences = new WeakHashMap<>();
+     private int hash = 0;
+@@ -1942,6 +1945,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+         invertedPlugins = new HashSet<>();
+         invertedPlugins.add(CraftPlayer.getPluginWeakReference(plugin));
+         this.invertedVisibilityEntities.put(entity.getUniqueId(), invertedPlugins);
++        PULSE_ANY_INVERTED = true; // Pulse - Cheap canSee
+ 
+         return true;
+     }
+@@ -2136,6 +2140,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, PluginMessa
+ 
+     @Override
+     public boolean canSee(org.bukkit.entity.Entity entity) {
++        if (!PULSE_ANY_INVERTED) return entity.isVisibleByDefault() || this.equals(entity); // Pulse - Cheap canSee
+         return this.equals(entity) || entity.isVisibleByDefault() ^ this.invertedVisibilityEntities.containsKey(entity.getUniqueId()); // SPIGOT-7312: Can always see self
+     }
+ 

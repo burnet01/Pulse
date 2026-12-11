@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:53:31 -0600
+Subject: [PATCH] Allocation-free outbox entries
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 6af14dabe6fd3127e681836b0ed2c5577265ba5e..8364e6c441876959fb80b60cdac6a6322a72f6a9 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -459,7 +459,8 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     // collected here and handed to the event loop as one task per flush. PulseBuffer only flushes from the player's
+     // tick and on terminal packets, so this adds no latency; order of main thread packets is preserved.
+     private record PulseQueued(Packet<?> packet, @Nullable ChannelFutureListener listener) {}
+-    private java.util.ArrayList<PulseQueued> pulse$outbox = new java.util.ArrayList<>();
++    // Entries are a Packet (no listener: the common case, no wrapper allocation) or a PulseQueued.
++    private java.util.ArrayList<Object> pulse$outbox = new java.util.ArrayList<>();
+ 
+     public boolean pulse$hasOutbox() {
+         return !this.pulse$outbox.isEmpty();
+@@ -474,24 +475,28 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+             return false;
+         }
+         this.sentPackets++;
+-        this.pulse$outbox.add(new PulseQueued(packet, null));
++        this.pulse$outbox.add(packet);
+         return true;
+     }
+     // Pulse end - Fast entity broadcast
+ 
+     private void pulse$drainOutbox(final boolean flush) {
+-        final java.util.ArrayList<PulseQueued> batch = this.pulse$outbox;
++        final java.util.ArrayList<Object> batch = this.pulse$outbox;
+         if (batch.isEmpty()) {
+             if (flush) {
+                 this.flush();
+             }
+             return;
+         }
+-        this.pulse$outbox = new java.util.ArrayList<>(Math.max(16, batch.size()));
++        this.pulse$outbox = new java.util.ArrayList<>(Math.max(16, batch.size() + (batch.size() >> 1)));
+         this.channel.eventLoop().execute(() -> {
+             for (int i = 0, len = batch.size(); i < len; ++i) {
+-                final PulseQueued queued = batch.get(i);
+-                this.doSendPacket(queued.packet(), queued.listener(), false);
++                final Object queued = batch.get(i);
++                if (queued instanceof PulseQueued withListener) {
++                    this.doSendPacket(withListener.packet(), withListener.listener(), false);
++                } else {
++                    this.doSendPacket((Packet<?>) queued, null, false);
++                }
+             }
+             if (flush) {
+                 this.channel.flush();
+@@ -506,7 +511,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+             this.doSendPacket(packet, sendListener, flush);
+         // Pulse start - Main thread network outbox
+         } else if (dev.pulsemc.pulse.ConfigManager.networkOutbox && io.papermc.paper.util.MCUtil.isMainThread()) {
+-            this.pulse$outbox.add(new PulseQueued(packet, sendListener));
++            this.pulse$outbox.add(sendListener == null ? packet : new PulseQueued(packet, sendListener));
+             if (flush) {
+                 this.pulse$drainOutbox(true);
+             }

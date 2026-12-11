@@ -96,6 +96,7 @@ public class PulseBots {
         int threshold = -1; volatile String state = "login"; volatile boolean closed;
         double x, y, z; volatile boolean spawned;
         double dirX, dirZ, cx, cz; int ticks;
+        boolean home; // spread mode: reached its own home spot
         final Set<Integer> players = ConcurrentHashMap.newKeySet();
 
         Bot(String name, int index) { this.name = name; this.index = index; this.rnd = new Random(index * 31L + 7); }
@@ -201,6 +202,7 @@ public class PulseBots {
             }
         }
 
+        static final double SPREAD = Double.parseDouble(System.getProperty("spread", "150"));
         static int playerTypeId = -1;
         static int playerType() { return playerTypeId; }
 
@@ -228,7 +230,19 @@ public class PulseBots {
                         send(id("play", "serverbound", "interact"), new Buf().varInt(target).varInt(1).bool(false));
                     }
                 }
-                case "factions" -> {
+                case "factions", "spread" -> {
+                    // spread: first walk (10 b/s) to a random home within SPREAD blocks of spawn, then act like factions there.
+                    if (mode.equals("spread") && !home) {
+                        if (ticks == 1) {
+                            double a = rnd.nextDouble() * Math.PI * 2, d = Math.sqrt(rnd.nextDouble()) * SPREAD;
+                            cx = x + Math.cos(a) * d; cz = z + Math.sin(a) * d;
+                        }
+                        double dx = cx - x, dz = cz - z, len = Math.sqrt(dx * dx + dz * dz);
+                        if (len <= 0.5) { x = cx; z = cz; home = true; }
+                        else { x += dx / len * 0.5; z += dz / len * 0.5; }
+                        send(id("play", "serverbound", "move_player_pos"), new Buf().f64(x).f64(y).f64(z).u8(1));
+                        return;
+                    }
                     // Realistic mix: 60% mostly idle (status packet every second, look around now and then),
                     // 30% walking around spawn, 10% fighting (walk + attack). Roles are fixed per bot index.
                     int role = index % 10;
