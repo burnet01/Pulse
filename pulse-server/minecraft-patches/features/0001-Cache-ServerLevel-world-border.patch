@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:02:37 -0600
+Subject: [PATCH] Cache ServerLevel world border
+
+1.21.11 moved the world border into DimensionDataStorage. getWorldBorder()
+then did a SavedDataType-keyed HashMap lookup plus an init check on every
+call. Mob spawning, collision and block-in-bounds checks call it thousands
+of times per tick: ~11% of the server thread with 20 spread-out players.
+The instance never changes after creation, so cache it (invalidated by the
+one-time legacy border migration).
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index c5d4566779d49066168f082c4bac3a44e2131dae..51198e71fcdd94a25696e53d0ea1f0eab20ec5bd 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -792,6 +792,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+                     WorldBorder worldBorder = new WorldBorder(settings1);
+                     worldBorder.applyInitialSettings(serverLevel1.getGameTime());
+                     dataStorage1.set(WorldBorder.TYPE, worldBorder);
++                    serverLevel1.pulse$invalidateWorldBorderCache(); // Pulse - Cache world border
+                 }
+ 
+                 serverLevelData.setLegacyWorldBorderSettings(Optional.empty()); // Paper - rework world loading process
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 853bb92c034b6361ff8c55daf52f38a226fdae2c..907e5e8c20a2ff79db049c95af4330287d44e20b 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2302,12 +2302,27 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+     }
+ 
+     @Override
++    // Pulse start - Cache world border
++    // 1.21.11 moved the border into SavedData; every call did a record-keyed HashMap lookup plus an init check.
++    // It's called from mob spawning, collisions and block lookups thousands of times per tick.
++    private @Nullable WorldBorder pulse$worldBorder;
++
+     public WorldBorder getWorldBorder() {
+-        WorldBorder worldBorder = this.getDataStorage().computeIfAbsent(WorldBorder.TYPE);
++        WorldBorder worldBorder = this.pulse$worldBorder;
++        if (worldBorder != null) {
++            return worldBorder;
++        }
++        worldBorder = this.getDataStorage().computeIfAbsent(WorldBorder.TYPE);
+         worldBorder.applyInitialSettings(this.levelData.getGameTime());
++        this.pulse$worldBorder = worldBorder;
+         return worldBorder;
+     }
+ 
++    public void pulse$invalidateWorldBorderCache() {
++        this.pulse$worldBorder = null;
++    }
++    // Pulse end - Cache world border
++
+     @Override
+     public RecipeManager recipeAccess() {
+         return this.server.getRecipeManager();

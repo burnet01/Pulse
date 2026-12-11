@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:04:55 -0600
+Subject: [PATCH] Fast biome lookup for loaded chunks
+
+Level.getNoiseBiome requested the chunk at BIOMES status, which bypasses the
+full-chunk map and does a chunk-holder lookup plus ticket-level check. Fuzzy
+biome lookups (mob spawning, weather, etc.) call it up to 8 times each:
+~4.4% of the server thread. Check the loaded full-chunk map first; the biome
+data is identical.
+
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index 87ba05261739c64c1534df9721e0b067a6191af6..2cd44bc7f43e02721e2bc24656b33d5e7bd96b99 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -856,6 +856,14 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+      */
+     @Override
+     public Holder<Biome> getNoiseBiome(final int x, final int y, final int z) {
++        // Pulse start - Fast biome lookup for loaded chunks
++        // Fuzzy biome lookups call this up to 8 times; the BIOMES-status path skips the full-chunk map and does a
++        // chunk-holder lookup + ticket-level check every time. A loaded full chunk has identical biome data.
++        final LevelChunk fullChunk = this.getChunkIfLoaded(x >> 2, z >> 2);
++        if (fullChunk != null) {
++            return fullChunk.getNoiseBiome(x, y, z);
++        }
++        // Pulse end - Fast biome lookup for loaded chunks
+         final ChunkAccess chunk = this.getChunk(x >> 2, z >> 2, ChunkStatus.BIOMES, false);
+ 
+         return chunk != null ? chunk.getNoiseBiome(x, y, z) : this.getUncachedNoiseBiome(x, y, z);

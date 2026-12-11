@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:02:58 -0600
+Subject: [PATCH] Skip inactive profiler lookups
+
+The tick loop always registers a profiler, even the no-op InactiveProfiler,
+which forced every Profiler.get() through a ThreadLocal lookup (~3.4% of the
+server thread). Only count fillers that actually record; behaviour is
+unchanged because the lookup returned the no-op anyway.
+
+diff --git a/net/minecraft/util/profiling/Profiler.java b/net/minecraft/util/profiling/Profiler.java
+index 9567003a8ed1a3783b743553ce8f690756da868d..b4a6b081d0748b39a6be27aeae06b49c8c83fcf2 100644
+--- a/net/minecraft/util/profiling/Profiler.java
++++ b/net/minecraft/util/profiling/Profiler.java
+@@ -24,7 +24,12 @@ public final class Profiler {
+         } else {
+             ProfilerFiller profilerFiller = decorateFiller(profiler);
+             ACTIVE.set(profilerFiller);
+-            ACTIVE_COUNT.incrementAndGet();
++            // Pulse start - Skip inactive profiler lookups
++            // The server tick loop always "uses" a profiler, even when it is the no-op InactiveProfiler.
++            // Counting it forced every Profiler.get() (called many times per chunk/entity per tick) through a
++            // ThreadLocal lookup that just returned the same no-op. Only count fillers that actually record.
++            if (profilerFiller != InactiveProfiler.INSTANCE) ACTIVE_COUNT.incrementAndGet();
++            // Pulse end - Skip inactive profiler lookups
+             profilerFiller.startTick();
+         }
+     }
+@@ -35,7 +40,7 @@ public final class Profiler {
+             throw new IllegalStateException("Profiler was not active");
+         } else {
+             ACTIVE.remove();
+-            ACTIVE_COUNT.decrementAndGet();
++            if (profilerFiller != InactiveProfiler.INSTANCE) ACTIVE_COUNT.decrementAndGet(); // Pulse - Skip inactive profiler lookups
+             profilerFiller.endTick();
+         }
+     }
