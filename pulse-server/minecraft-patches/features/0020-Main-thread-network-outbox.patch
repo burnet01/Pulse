@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:32:32 -0600
+Subject: [PATCH] Main thread network outbox
+
+Every packet sent from the main thread became its own event loop task: an
+allocation, a cross-thread queue insert and often a selector wakeup syscall,
+roughly 10k per tick in a 100 player crowd. Collect main thread packets per
+connection and hand them to the event loop as one task per flush. PulseBuffer
+only flushes from the player's tick and on terminal packets, so latency is
+unchanged; main thread packet order is preserved and the outbox is drained
+before disconnecting. performance.network.main-thread-outbox (default true).
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 3fa0778edb8a05b1c112b433dce3ed7b1663bece..45e604c2c6847b2148b0ad826e1453be760e6a31 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -453,10 +453,50 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         }
+     }
+ 
++    // Pulse start - Main thread network outbox
++    // Every packet sent from the main thread used to become its own event loop task (allocation, cross-thread queue
++    // insert and often a selector wakeup syscall): ~10k per tick in a 100 player crowd. Main thread packets are now
++    // collected here and handed to the event loop as one task per flush. PulseBuffer only flushes from the player's
++    // tick and on terminal packets, so this adds no latency; order of main thread packets is preserved.
++    private record PulseQueued(Packet<?> packet, @Nullable ChannelFutureListener listener) {}
++    private java.util.ArrayList<PulseQueued> pulse$outbox = new java.util.ArrayList<>();
++
++    public boolean pulse$hasOutbox() {
++        return !this.pulse$outbox.isEmpty();
++    }
++
++    private void pulse$drainOutbox(final boolean flush) {
++        final java.util.ArrayList<PulseQueued> batch = this.pulse$outbox;
++        if (batch.isEmpty()) {
++            if (flush) {
++                this.flush();
++            }
++            return;
++        }
++        this.pulse$outbox = new java.util.ArrayList<>(Math.max(16, batch.size()));
++        this.channel.eventLoop().execute(() -> {
++            for (int i = 0, len = batch.size(); i < len; ++i) {
++                final PulseQueued queued = batch.get(i);
++                this.doSendPacket(queued.packet(), queued.listener(), false);
++            }
++            if (flush) {
++                this.channel.flush();
++            }
++        });
++    }
++    // Pulse end - Main thread network outbox
++
+     private void sendPacket(Packet<?> packet, @Nullable ChannelFutureListener sendListener, boolean flush) {
+         this.sentPackets++;
+         if (this.channel.eventLoop().inEventLoop()) {
+             this.doSendPacket(packet, sendListener, flush);
++        // Pulse start - Main thread network outbox
++        } else if (dev.pulsemc.pulse.ConfigManager.networkOutbox && io.papermc.paper.util.MCUtil.isMainThread()) {
++            this.pulse$outbox.add(new PulseQueued(packet, sendListener));
++            if (flush) {
++                this.pulse$drainOutbox(true);
++            }
++        // Pulse end - Main thread network outbox
+         } else {
+             this.channel.eventLoop().execute(() -> this.doSendPacket(packet, sendListener, flush));
+         }
+@@ -495,6 +535,12 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+ 
+     public void flushChannel() {
+         if (this.isConnected()) {
++            // Pulse start - Main thread network outbox
++            if (io.papermc.paper.util.MCUtil.isMainThread()) {
++                this.pulse$drainOutbox(true);
++                return;
++            }
++            // Pulse end - Main thread network outbox
+             this.flush();
+         } else {
+             this.pendingActions.add(new WrappedConsumer(Connection::flush)); // Paper - Optimize network
+@@ -644,6 +690,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         }
+ 
+         if (this.isConnected()) {
++            if (io.papermc.paper.util.MCUtil.isMainThread()) this.pulse$drainOutbox(true); // Pulse - Main thread network outbox
+             this.channel.close(); // We can't wait as this may be called from an event loop.
+             this.disconnectionDetails = disconnectionDetails;
+         }

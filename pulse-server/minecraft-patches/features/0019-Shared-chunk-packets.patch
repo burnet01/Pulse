@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:30:17 -0600
+Subject: [PATCH] Shared chunk packets
+
+Every chunk sent to every player was serialized again (all sections,
+heightmaps, block entity tags and light) on the main thread. Joining players
+and crowds receive the same chunks, so build one packet per chunk and share
+it until the chunk changes: any block, block entity, biome or heightmap
+change marks the chunk unsaved, and light changes are reported through
+onLightUpdate; both drop the cached packet. The packet is immutable once
+built. Not used when anti-xray modifies the chunk for the player.
+performance.chunk-sending.shared-packets (default true).
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index c7cb777a4dfde0f6715d539048c61a6c3d4a3953..de691d577e588c58f3bb9b93549b6d1f63815c2c 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -680,6 +680,12 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+     @Override
+     public void onLightUpdate(LightLayer lightLayer, SectionPos pos) {
+         this.mainThreadProcessor.execute(() -> {
++            // Pulse start - Shared chunk packets
++            final LevelChunk lit = this.fullChunks.get(pos.chunk().toLong());
++            if (lit != null) {
++                lit.pulse$invalidateSharedPacket();
++            }
++            // Pulse end - Shared chunk packets
+             ChunkHolder visibleChunkIfPresent = this.getVisibleChunkIfPresent(pos.chunk().toLong());
+             if (visibleChunkIfPresent != null && visibleChunkIfPresent.sectionLightChanged(lightLayer, pos.y())) {
+                 this.chunkHoldersToBroadcast.add(visibleChunkIfPresent);
+diff --git a/net/minecraft/server/network/PlayerChunkSender.java b/net/minecraft/server/network/PlayerChunkSender.java
+index 644948d64791d0ffa4166375d0f4419f1ffa214a..7d18a20a092b619d625cf3873c902671cd3d7b69 100644
+--- a/net/minecraft/server/network/PlayerChunkSender.java
++++ b/net/minecraft/server/network/PlayerChunkSender.java
+@@ -81,7 +81,18 @@ public class PlayerChunkSender {
+     public static void sendChunk(ServerGamePacketListenerImpl packetListener, ServerLevel level, LevelChunk chunk) { // Paper - rewrite chunk system - public
+         // Paper start - Anti-Xray
+         final boolean shouldModify = level.chunkPacketBlockController.shouldModify(packetListener.player, chunk);
+-        packetListener.send(new ClientboundLevelChunkWithLightPacket(chunk, level.getLightEngine(), null, null, shouldModify));
++        // Pulse start - Shared chunk packets
++        if (shouldModify || !dev.pulsemc.pulse.ConfigManager.sharedChunkPackets) {
++            packetListener.send(new ClientboundLevelChunkWithLightPacket(chunk, level.getLightEngine(), null, null, shouldModify));
++        } else {
++            ClientboundLevelChunkWithLightPacket shared = chunk.pulse$sharedPacket;
++            if (shared == null) {
++                shared = new ClientboundLevelChunkWithLightPacket(chunk, level.getLightEngine(), null, null, false);
++                chunk.pulse$sharedPacket = shared;
++            }
++            packetListener.send(shared);
++        }
++        // Pulse end - Shared chunk packets
+         // Paper end - Anti-Xray
+         // Paper start - PlayerChunkLoadEvent
+         if (io.papermc.paper.event.packet.PlayerChunkLoadEvent.getHandlerList().getRegisteredListeners().length > 0) {
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index 3acc1374a7ef968d88e9f566ce7b812fb8d580af..1d25768574a36eb22b95e09a8750c4fc42c6e746 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -237,8 +237,20 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     }
+     // Paper end
+ 
++    // Pulse start - Shared chunk packets
++    // One chunk packet is built per chunk and shared by every player it is sent to, until the chunk changes.
++    // Any block, block entity, biome or heightmap change marks the chunk unsaved; light changes are reported
++    // through ServerChunkCache.onLightUpdate. Both drop the cached packet.
++    public net.minecraft.network.protocol.game.@org.jspecify.annotations.Nullable ClientboundLevelChunkWithLightPacket pulse$sharedPacket;
++
++    public void pulse$invalidateSharedPacket() {
++        this.pulse$sharedPacket = null;
++    }
++    // Pulse end - Shared chunk packets
++
+     @Override
+     public void markUnsaved() {
++        this.pulse$sharedPacket = null; // Pulse - Shared chunk packets
+         boolean isUnsaved = this.isUnsaved();
+         super.markUnsaved();
+         if (!isUnsaved) {

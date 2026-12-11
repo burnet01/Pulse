@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:33:42 -0600
+Subject: [PATCH] Async player data prefetch
+
+Player data (NBT decompression and DataFixer upgrade) was read from disk
+twice per login, both times on the main thread: once when the spawn task
+starts and again when the player entity is created. Start reading it on an
+IO thread when the configuration phase begins and use that single result for
+both. It also avoids a second read missing the offline-mode file Spigot
+renames after the first read. performance.login.async-player-data (default
+true).
+
+diff --git a/net/minecraft/server/network/config/PrepareSpawnTask.java b/net/minecraft/server/network/config/PrepareSpawnTask.java
+index 5014840bf5d7ef53a4fea8aa6f3b25eb4033ff96..c8fee2fec8887a34f5dfa4b2163ac92e48f5ae29 100644
+--- a/net/minecraft/server/network/config/PrepareSpawnTask.java
++++ b/net/minecraft/server/network/config/PrepareSpawnTask.java
+@@ -47,14 +47,35 @@ public class PrepareSpawnTask implements ConfigurationTask {
+         this.server = server;
+         this.nameAndId = new net.minecraft.server.players.NameAndId(profile); // Paper - passthrough profile and packet listener - create from profile
+         this.loadListener = LevelLoadListener.noop(); // Paper - per level load listener - this is already a no-op on dedicated server, but we moved it to Level
++        // Pulse start - Async player data prefetch
++        // Player data (NBT decompression + DataFixer upgrade) was read from disk twice per login on the main thread.
++        // Read it once on an IO thread while the configuration phase round-trips run, and reuse it for both uses.
++        final net.minecraft.server.players.NameAndId id = this.nameAndId;
++        this.pulse$playerData = dev.pulsemc.pulse.ConfigManager.asyncPlayerDataPrefetch
++            ? CompletableFuture.supplyAsync(() -> server.getPlayerList().loadPlayerData(id), net.minecraft.util.Util.ioPool())
++            : null;
++        // Pulse end - Async player data prefetch
+     }
+ 
++    // Pulse start - Async player data prefetch
++    private final @Nullable CompletableFuture<Optional<net.minecraft.nbt.CompoundTag>> pulse$playerData;
++
++    private Optional<net.minecraft.nbt.CompoundTag> pulse$loadPlayerData() {
++        if (this.pulse$playerData != null) {
++            try {
++                return this.pulse$playerData.join();
++            } catch (final java.util.concurrent.CompletionException ex) {
++                LOGGER.warn("Async player data load failed for {}, loading synchronously", this.nameAndId.name(), ex);
++            }
++        }
++        return this.server.getPlayerList().loadPlayerData(this.nameAndId);
++    }
++    // Pulse end - Async player data prefetch
++
+     @Override
+     public void start(Consumer<Packet<?>> task) {
+         try (ProblemReporter.ScopedCollector scopedCollector = new ProblemReporter.ScopedCollector(LOGGER)) {
+-            Optional<ValueInput> optional = this.server
+-                .getPlayerList()
+-                .loadPlayerData(this.nameAndId)
++            Optional<ValueInput> optional = this.pulse$loadPlayerData() // Pulse - Async player data prefetch
+                 .map(compoundTag -> TagValueInput.create(scopedCollector, this.server.registryAccess(), compoundTag));
+             // Paper start - move logic in Entity to here, to use bukkit supplied world UUID & reset to main world spawn if no valid world is found
+             this.newPlayer = optional.isEmpty(); // New players don't have saved data!
+@@ -280,9 +301,7 @@ public class PrepareSpawnTask implements ConfigurationTask {
+ 
+             ServerPlayer var7;
+             try (ProblemReporter.ScopedCollector scopedCollector = new ProblemReporter.ScopedCollector(serverPlayer.problemPath(), PrepareSpawnTask.LOGGER)) {
+-                Optional<ValueInput> optional = PrepareSpawnTask.this.server
+-                    .getPlayerList()
+-                    .loadPlayerData(PrepareSpawnTask.this.nameAndId)
++                Optional<ValueInput> optional = PrepareSpawnTask.this.pulse$loadPlayerData() // Pulse - Async player data prefetch
+                     // CraftBukkit start
+                     .map(tag -> {
+                         org.bukkit.craftbukkit.entity.CraftPlayer craftPlayer = serverPlayer.getBukkitEntity();
