@@ -39,6 +39,12 @@ public class ConfigManager {
     public static int dabActivationDistMod = 8;
     public static java.util.Set<net.minecraft.world.entity.EntityType<?>> dabBlacklist = java.util.Collections.emptySet();
 
+    // Performance - Mob AI mode (0 = vanilla, 1 = no-ai, 2 = frozen)
+    public static int mobAiMode = 0;
+    public static int randomTickRange = 4;
+    public static int spawnChunkRange = 4;
+    public static java.util.Set<net.minecraft.world.entity.EntityType<?>> mobAiExempt = java.util.Collections.emptySet();
+
     // Performance - Entities
     public static boolean skipIdleTravel = true;
     public static boolean staggerIdleMobGoals = true;
@@ -167,6 +173,30 @@ public class ConfigManager {
                     () -> lastLoadReport.add(mm.deserialize("<yellow>Unknown entity type in performance.dab.blacklisted-entities: " + id)));
             }
             dabBlacklist = blacklist;
+
+            randomTickRange = new Setting<>(config, "performance.chunks.random-tick-range", 4)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Random tick range must be >= 0! Provided: %s")
+                    .get();
+
+            spawnChunkRange = new Setting<>(config, "performance.spawning.chunk-range", 4)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Spawn chunk range must be >= 0! Provided: %s")
+                    .get();
+
+            // Performance - Mob AI mode
+            String pulseAiMode = new Setting<>(config, "performance.mobs.ai-mode", "vanilla")
+                    .validateType(String.class)
+                    .validate(val -> val.equalsIgnoreCase("vanilla") || val.equalsIgnoreCase("no-ai") || val.equalsIgnoreCase("frozen"),
+                        "Mob AI mode must be vanilla, no-ai or frozen! Provided: %s")
+                    .get();
+            mobAiMode = pulseAiMode.equalsIgnoreCase("frozen") ? 2 : pulseAiMode.equalsIgnoreCase("no-ai") ? 1 : 0;
+            java.util.Set<net.minecraft.world.entity.EntityType<?>> aiExempt = new java.util.HashSet<>();
+            for (String id : config.getStringList("performance.mobs.ai-exempt")) {
+                net.minecraft.world.entity.EntityType.byString(id.toLowerCase(java.util.Locale.ROOT)).ifPresentOrElse(aiExempt::add,
+                    () -> lastLoadReport.add(mm.deserialize("<yellow>Unknown entity type in performance.mobs.ai-exempt: " + id)));
+            }
+            mobAiExempt = aiExempt;
 
             // Performance - Entities
             skipIdleTravel = new Setting<>(config, "performance.entities.skip-idle-travel", true)
@@ -429,6 +459,25 @@ public class ConfigManager {
                 # Entity ids that always think every tick, e.g. [minecraft:villager]
                 blacklisted-entities: []
             
+              chunks:
+                # Random ticks (crop/tree/grass growth, leaf decay, ...) and snow/ice only happen in chunks within this
+                # many chunks of a player, instead of the whole simulation distance. Entities, redstone/block ticks
+                # and lightning still run everywhere in simulation distance. 0 = vanilla (whole simulation distance).
+                random-tick-range: 4
+
+              # Mob AI, for factions/HCF/SMP servers that run without mob AI.
+              mobs:
+                # vanilla - mobs behave normally.
+                # no-ai   - mobs have no goals, pathfinding, targeting or brains (like Bukkit setAware(false)), but
+                #           still have physics: gravity, knockback, water, and they can still float.
+                # frozen  - mobs at rest are not ticked at all (near-zero cost per mob). A mob that is hurt, dying,
+                #           on fire, moving (knockback/falling), ridden or leashed ticks normally until it settles.
+                #           Despawning still works.
+                # Tamed pets, player-ridden mobs, the Ender Dragon and the Wither always keep vanilla AI.
+                ai-mode: vanilla
+                # Entity ids that keep vanilla AI in no-ai/frozen mode, e.g. [minecraft:villager, minecraft:iron_golem]
+                ai-exempt: []
+
               entities:
                 # Skip the physics step for mobs standing still on solid ground with no movement input.
                 skip-idle-travel: true
@@ -501,6 +550,10 @@ public class ConfigManager {
                 # Mob caps are unchanged, so mob density converges to the same level, only refills slower.
                 # 1 = vanilla (every chunk, every tick).
                 chunk-interval: 4
+                # Natural spawns are only attempted in chunks within this many chunks of a player (mobs still spawn at
+                # least 24 blocks away). Mob caps are unchanged; mobs just spawn closer to players instead of attempts
+                # being wasted at the edge of simulation distance. 0 = vanilla (spigot mob-spawn-range).
+                chunk-range: 4
                 # Recount all entities for mob caps once every this many ticks instead of every tick.
                 # Spawns in between still count against the caps. 1 = vanilla.
                 state-refresh-interval: 4
