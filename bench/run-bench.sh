@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Usage: run-bench.sh <jar> <label> <bots> <mode> [measureSeconds=120] [joinPerSec=50] [setupCommand]
+# Usage: run-bench.sh <jar> <label> <bots> <mode> [measureSeconds=90] [joinPerSec=50] [setupCommand]
 # Always records a JFR profile of the measured window to run/prof/<label>.jfr; MSPT is sampled every 30s.
 # Starts the server pinned to CPUs 0-7, runs bots pinned to CPUs 8-15, records PulseBench samples, stops the server.
 set -u
 cd "$(dirname "$0")"
-JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-120} RATE=${6:-50} SETUP=${7:-}
-JOIN=$(( BOTS / RATE + 8 ))
-SECS=$(( JOIN + MEASURE ))
+JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-90} RATE=${6:-50} SETUP=${7:-}
+JOIN=$(( BOTS / RATE + 15 ))
+SECS=$(( JOIN + MEASURE + 20 ))  # bots outlive the measured window (rcon/jfr latency + final sample)
 powershell -NoProfile -Command "& '$(cygpath -w "$PWD/start-server.ps1")' -Jar $JAR" > /dev/null
 SPID=$(cat run/server.pid | tr -cd '0-9')
 alive() { tasklist //FI "PID eq $SPID" | grep -q java; }
@@ -22,8 +22,9 @@ BOTPID=$!
 sleep $JOIN
 python rcon.py "bench label $LABEL" > /dev/null
 "/c/Program Files/Java/jdk-25.0.2/bin/jcmd" $(cat run/server.pid | tr -cd '0-9') JFR.start name=b settings=profile duration=${MEASURE}s filename="$(cygpath -w "$PWD/run/prof/$LABEL.jfr")" > /dev/null
+sleep $MEASURE
+python rcon.py "bench label $LABEL-cooldown" > /dev/null  # closes the last 30s sample while bots are still online
 wait $BOTPID
-python rcon.py "bench label $LABEL-cooldown" > /dev/null
 python rcon.py stop > /dev/null
 for i in $(seq 1 90); do alive || break; sleep 1; done  # wait for save + exit so the next run can lock the world
 tail -2 run/bots-out.log

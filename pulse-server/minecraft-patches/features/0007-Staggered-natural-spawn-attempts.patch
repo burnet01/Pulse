@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:32:51 -0600
+Subject: [PATCH] Staggered natural spawn attempts
+
+Every spawn-eligible chunk ran per-category cap checks and spawn attempts
+every tick; with spread-out players that is thousands of chunks per tick and
+the largest single cost (~30% of the server thread). Mob totals are bounded
+by the mob caps, so attempt frequency only affects how fast caps refill.
+Each chunk now attempts every N ticks (performance.spawning.chunk-interval,
+default 4), offset by chunk position so the work is spread evenly.
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index af67b07722bb0125acd081dab767d7e7b360623b..210d6c9562380edfacaec89a75a0d508635cd455 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -608,6 +608,14 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         }
+ 
+         if (!spawnCategories.isEmpty()) {
++            // Pulse start - Staggered natural spawn attempts
++            // Each chunk attempts natural spawns every N ticks, offset by position so work is spread evenly across ticks.
++            // Mob totals are bounded by the mob caps; this only changes how quickly caps refill, at ~1/N the cost.
++            final int interval = dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
++            if (interval > 1 && Math.floorMod(pos.x * 3 + pos.z * 7 + (int) this.level.getGameTime(), interval) != 0) {
++                return;
++            }
++            // Pulse end - Staggered natural spawn attempts
+             if (this.level.getWorldBorder().isWithinBounds(pos)) { // Paper - rewrite chunk system
+                 NaturalSpawner.spawnForChunk(this.level, chunk, spawnState, spawnCategories);
+             }
