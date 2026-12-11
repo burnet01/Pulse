@@ -45,6 +45,9 @@ public class ConfigManager {
     // Performance - Waypoints (locator bar)
     public static int waypointUpdateInterval = 10;
 
+    // Performance - Entity tracker
+    public static int trackerUpdateInterval = 5;
+
     // Performance - Natural spawning
     public static int spawnChunkInterval = 4;
 
@@ -154,6 +157,12 @@ public class ConfigManager {
             waypointUpdateInterval = new Setting<>(config, "performance.waypoints.update-interval", 10)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Waypoint update interval must be >= 1! Provided: %s")
+                    .get();
+
+            // Performance - Entity tracker
+            trackerUpdateInterval = new Setting<>(config, "performance.tracker.update-interval", 5)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
                     .get();
 
             // Performance - Natural spawning
@@ -361,6 +370,13 @@ public class ConfigManager {
                 # Moving players refresh their locator-bar connections once every this many ticks. 1 = vanilla.
                 update-interval: 10
             
+              # Entity tracker (who can see which entity).
+              tracker:
+                # Re-check every nearby player for an entity at least this often, even if nothing moved.
+                # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
+                # 1 = vanilla (every tick).
+                update-interval: 5
+
               # Natural mob spawning.
               spawning:
                 # Each chunk attempts natural spawns once every this many ticks (staggered per chunk).

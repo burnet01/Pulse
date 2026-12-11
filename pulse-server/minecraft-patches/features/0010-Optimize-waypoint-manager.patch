@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:45:21 -0600
+Subject: [PATCH] Optimize waypoint manager
+
+Every player is a locator-bar transmitter and receiver for every other
+player in the world. Each movement re-evaluated all connections through a
+Guava Table column view (a scan over every row), plus ImmutableSet copies:
+O(players^2) per move, ~11% of the server thread at just 20 players.
+
+- Index connections in both directions with plain HashMaps
+- Return early when the locator_bar gamerule is off
+- Players mark themselves dirty on move and flush waypoint updates from
+  their own tick every performance.waypoints.update-interval ticks
+  (default 10; 1 = vanilla immediate updates)
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 1a6da393cf83c86d24085ecf6aa4c523fde1c3b7..362776b48a4cadc9e5757afac6be3f1e53a531bc 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -812,7 +812,27 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         }
+     }
+ 
++    // Pulse start - Throttle player waypoint updates
++    public boolean pulse$waypointDirty;
++
++    private void pulse$flushWaypoints() {
++        if (!this.pulse$waypointDirty || this.isRemoved() || this.connection == null
++            || (this.tickCount + this.getId()) % dev.pulsemc.pulse.ConfigManager.waypointUpdateInterval != 0) {
++            return;
++        }
++        this.pulse$waypointDirty = false;
++        final net.minecraft.server.waypoints.ServerWaypointManager manager = this.level().getWaypointManager();
++        if (this.isTransmittingWaypoint()) {
++            manager.updateWaypoint(this);
++        }
++        if (this.isReceivingWaypoints()) {
++            manager.updatePlayer(this);
++        }
++    }
++    // Pulse end - Throttle player waypoint updates
++
+     public void doTick() {
++        this.pulse$flushWaypoints(); // Pulse - Throttle player waypoint updates
+         try {
+             if (valid && !this.isSpectator() || !this.touchingUnloadedChunk()) { // Paper - don't tick dead players that are not in the world currently (pending respawn)
+                 super.tick();
+diff --git a/net/minecraft/server/waypoints/ServerWaypointManager.java b/net/minecraft/server/waypoints/ServerWaypointManager.java
+index 471e558a609c9e457720660b90fe57322b860461..03b9ff5d43753f6ab528e42e8908a479cda31dec 100644
+--- a/net/minecraft/server/waypoints/ServerWaypointManager.java
++++ b/net/minecraft/server/waypoints/ServerWaypointManager.java
+@@ -18,7 +18,34 @@ import net.minecraft.world.waypoints.WaypointTransmitter;
+ public class ServerWaypointManager implements WaypointManager<WaypointTransmitter> {
+     private final Set<WaypointTransmitter> waypoints = new HashSet<>();
+     private final Set<ServerPlayer> players = new HashSet<>();
+-    private final Table<ServerPlayer, WaypointTransmitter, WaypointTransmitter.Connection> connections = HashBasedTable.create();
++    // Pulse start - Optimize waypoint manager
++    // Vanilla used a Guava HashBasedTable and looked up waypoint columns through Tables.transpose(...).row(), which
++    // scans every row: each player movement cost O(players^2) plus an ImmutableSet copy. Keep both directions indexed.
++    private final Map<ServerPlayer, Map<WaypointTransmitter, WaypointTransmitter.Connection>> byPlayer = new java.util.HashMap<>();
++    private final Map<WaypointTransmitter, Map<ServerPlayer, WaypointTransmitter.Connection>> byWaypoint = new java.util.HashMap<>();
++
++    private void putConnection(ServerPlayer player, WaypointTransmitter waypoint, WaypointTransmitter.Connection connection) {
++        this.byPlayer.computeIfAbsent(player, k -> new java.util.HashMap<>()).put(waypoint, connection);
++        this.byWaypoint.computeIfAbsent(waypoint, k -> new java.util.HashMap<>()).put(player, connection);
++    }
++
++    private WaypointTransmitter.@org.jspecify.annotations.Nullable Connection removeConnection(ServerPlayer player, WaypointTransmitter waypoint) {
++        final Map<WaypointTransmitter, WaypointTransmitter.Connection> row = this.byPlayer.get(player);
++        final WaypointTransmitter.Connection removed = row == null ? null : row.remove(waypoint);
++        if (row != null && row.isEmpty()) this.byPlayer.remove(player);
++        final Map<ServerPlayer, WaypointTransmitter.Connection> column = this.byWaypoint.get(waypoint);
++        if (column != null) {
++            column.remove(player);
++            if (column.isEmpty()) this.byWaypoint.remove(waypoint);
++        }
++        return removed;
++    }
++
++    private boolean locatorBarDisabled() {
++        // All players tracked here share one level; with the gamerule off every create/update is a no-op.
++        return this.players.isEmpty() || !isLocatorBarEnabledFor(this.players.iterator().next());
++    }
++    // Pulse end - Optimize waypoint manager
+ 
+     @Override
+     public void trackWaypoint(WaypointTransmitter waypoint) {
+@@ -32,23 +59,36 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+     @Override
+     public void updateWaypoint(WaypointTransmitter waypoint) {
+         if (this.waypoints.contains(waypoint)) {
+-            Map<ServerPlayer, WaypointTransmitter.Connection> map = Tables.transpose(this.connections).row(waypoint);
+-            SetView<ServerPlayer> set = Sets.difference(this.players, map.keySet());
+-
+-            for (Entry<ServerPlayer, WaypointTransmitter.Connection> entry : ImmutableSet.copyOf(map.entrySet())) {
+-                this.updateConnection(entry.getKey(), waypoint, entry.getValue());
++            if (this.locatorBarDisabled()) return; // Pulse - Optimize waypoint manager
++            final Map<ServerPlayer, WaypointTransmitter.Connection> column = this.byWaypoint.get(waypoint);
++            if (column != null && !column.isEmpty()) {
++                for (Entry<ServerPlayer, WaypointTransmitter.Connection> entry : new java.util.ArrayList<>(column.entrySet())) {
++                    this.updateConnection(entry.getKey(), waypoint, entry.getValue());
++                }
+             }
+ 
+-            for (ServerPlayer serverPlayer : set) {
+-                this.createConnection(serverPlayer, waypoint);
++            for (ServerPlayer serverPlayer : this.players) {
++                final Map<ServerPlayer, WaypointTransmitter.Connection> current = this.byWaypoint.get(waypoint);
++                if (current == null || !current.containsKey(serverPlayer)) {
++                    this.createConnection(serverPlayer, waypoint);
++                }
+             }
+         }
+     }
+ 
+     @Override
+     public void untrackWaypoint(WaypointTransmitter waypoint) {
+-        this.connections.column(waypoint).forEach((serverPlayer, connection) -> connection.disconnect());
+-        Tables.transpose(this.connections).row(waypoint).clear();
++        final Map<ServerPlayer, WaypointTransmitter.Connection> column = this.byWaypoint.remove(waypoint);
++        if (column != null) {
++            column.forEach((serverPlayer, connection) -> {
++                connection.disconnect();
++                final Map<WaypointTransmitter, WaypointTransmitter.Connection> row = this.byPlayer.get(serverPlayer);
++                if (row != null) {
++                    row.remove(waypoint);
++                    if (row.isEmpty()) this.byPlayer.remove(serverPlayer);
++                }
++            });
++        }
+         this.waypoints.remove(waypoint);
+     }
+ 
+@@ -65,30 +105,42 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+     }
+ 
+     public void updatePlayer(ServerPlayer player) {
+-        Map<WaypointTransmitter, WaypointTransmitter.Connection> map = this.connections.row(player);
+-        SetView<WaypointTransmitter> set = Sets.difference(this.waypoints, map.keySet());
+-
+-        for (Entry<WaypointTransmitter, WaypointTransmitter.Connection> entry : ImmutableSet.copyOf(map.entrySet())) {
+-            this.updateConnection(player, entry.getKey(), entry.getValue());
++        if (this.locatorBarDisabled()) return; // Pulse - Optimize waypoint manager
++        final Map<WaypointTransmitter, WaypointTransmitter.Connection> row = this.byPlayer.get(player);
++        if (row != null && !row.isEmpty()) {
++            for (Entry<WaypointTransmitter, WaypointTransmitter.Connection> entry : new java.util.ArrayList<>(row.entrySet())) {
++                this.updateConnection(player, entry.getKey(), entry.getValue());
++            }
+         }
+ 
+-        for (WaypointTransmitter waypointTransmitter : set) {
+-            this.createConnection(player, waypointTransmitter);
++        for (WaypointTransmitter waypointTransmitter : this.waypoints) {
++            final Map<WaypointTransmitter, WaypointTransmitter.Connection> current = this.byPlayer.get(player);
++            if (current == null || !current.containsKey(waypointTransmitter)) {
++                this.createConnection(player, waypointTransmitter);
++            }
+         }
+     }
+ 
+     public void removePlayer(ServerPlayer player) {
+-        this.connections.row(player).values().removeIf(connection -> {
+-            connection.disconnect();
+-            return true;
+-        });
++        final Map<WaypointTransmitter, WaypointTransmitter.Connection> row = this.byPlayer.remove(player);
++        if (row != null) {
++            row.forEach((waypoint, connection) -> {
++                connection.disconnect();
++                final Map<ServerPlayer, WaypointTransmitter.Connection> column = this.byWaypoint.get(waypoint);
++                if (column != null) {
++                    column.remove(player);
++                    if (column.isEmpty()) this.byWaypoint.remove(waypoint);
++                }
++            });
++        }
+         this.untrackWaypoint((WaypointTransmitter)player);
+         this.players.remove(player);
+     }
+ 
+     public void breakAllConnections() {
+-        this.connections.values().forEach(WaypointTransmitter.Connection::disconnect);
+-        this.connections.clear();
++        this.byPlayer.values().forEach(row -> row.values().forEach(WaypointTransmitter.Connection::disconnect));
++        this.byPlayer.clear();
++        this.byWaypoint.clear();
+     }
+ 
+     public void remakeConnections(WaypointTransmitter waypoint) {
+@@ -109,10 +161,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+         if (player != waypoint) {
+             if (isLocatorBarEnabledFor(player)) {
+                 waypoint.makeWaypointConnectionWith(player).ifPresentOrElse(connection -> {
+-                    this.connections.put(player, waypoint, connection);
++                    this.putConnection(player, waypoint, connection);
+                     connection.connect();
+                 }, () -> {
+-                    WaypointTransmitter.Connection connection = this.connections.remove(player, waypoint);
++                    WaypointTransmitter.Connection connection = this.removeConnection(player, waypoint);
+                     if (connection != null) {
+                         connection.disconnect();
+                     }
+@@ -129,10 +181,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+                 } else {
+                     waypoint.makeWaypointConnectionWith(player).ifPresentOrElse(connection1 -> {
+                         connection1.connect();
+-                        this.connections.put(player, waypoint, connection1);
++                        this.putConnection(player, waypoint, connection1);
+                     }, () -> {
+                         connection.disconnect();
+-                        this.connections.remove(player, waypoint);
++                        this.removeConnection(player, waypoint);
+                     });
+                 }
+             }
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index f8e8a1ec4e7fac221bace1f3b0f3ec9b1a59c890..5f1cc872e7853e4a0e7683933380a4aab8ebb31e 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -5167,11 +5167,18 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+ 
+             this.levelCallback.onMove();
+             if (!this.firstTick && this.level instanceof ServerLevel serverLevel && !this.isRemoved()) {
++                // Pulse start - Throttle player waypoint updates
++                // Every player move re-evaluated its connection to every other player (locator bar). Players flush
++                // their waypoint updates from their own tick every performance.waypoints.update-interval ticks instead.
++                if (this instanceof ServerPlayer && dev.pulsemc.pulse.ConfigManager.waypointUpdateInterval > 1) {
++                    ((ServerPlayer) this).pulse$waypointDirty = true;
++                } else
++                // Pulse end - Throttle player waypoint updates
+                 if (this instanceof WaypointTransmitter waypointTransmitter && waypointTransmitter.isTransmittingWaypoint()) {
+                     serverLevel.getWaypointManager().updateWaypoint(waypointTransmitter);
+                 }
+ 
+-                if (this instanceof ServerPlayer serverPlayer && serverPlayer.isReceivingWaypoints() && serverPlayer.connection != null) {
++                if (this instanceof ServerPlayer serverPlayer && serverPlayer.isReceivingWaypoints() && serverPlayer.connection != null && dev.pulsemc.pulse.ConfigManager.waypointUpdateInterval <= 1) { // Pulse - Throttle player waypoint updates
+                     serverLevel.getWaypointManager().updatePlayer(serverPlayer);
+                 }
+             }

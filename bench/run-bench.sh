@@ -7,6 +7,8 @@ cd "$(dirname "$0")"
 JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-90} RATE=${6:-50} SETUP=${7:-}
 JOIN=$(( BOTS / RATE + 15 ))
 SECS=$(( JOIN + MEASURE + 20 ))  # bots outlive the measured window (rcon/jfr latency + final sample)
+# Bots start from spawn every run (no saved positions), so every run walks the same paths over the same terrain.
+rm -f run/world/playerdata/*.dat run/world/playerdata/*.dat_old 2>/dev/null
 powershell -NoProfile -Command "& '$(cygpath -w "$PWD/start-server.ps1")' -Jar $JAR" > /dev/null
 SPID=$(cat run/server.pid | tr -cd '0-9')
 alive() { tasklist //FI "PID eq $SPID" | grep -q java; }

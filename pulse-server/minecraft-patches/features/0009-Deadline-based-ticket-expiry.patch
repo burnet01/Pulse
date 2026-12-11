@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 07:43:54 -0600
+Subject: [PATCH] Deadline-based ticket expiry
+
+Moving players leave trails of PLAYER_TICKET_DELAYED tickets
+(delay-chunk-unloads-by, 10s by default), and Moonrise decremented every
+timed ticket on every chunk every tick: ~12.6% of the server thread with 20
+moving players, scaling with player count and movement.
+
+Timed tickets now store an absolute expire tick. Each expire section tracks
+the earliest deadline per chunk and overall, so tick() skips sections and
+chunks that cannot expire yet and only rescans chunks that are due. A chunk
+with an unknown deadline is treated as due (safe fallback).
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+index 467065e3b40df17f38716499259b46663c174fd0..3cea7ba0a89da4e612d7581ff1550ef3dd34118b 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+@@ -77,12 +77,39 @@ public final class ChunkHolderManager {
+ 
+     private final ConcurrentLong2ReferenceChainedHashTable<TicketSet> tickets = new ConcurrentLong2ReferenceChainedHashTable<>();
+     private final ConcurrentLong2ReferenceChainedHashTable<Long2IntOpenHashMap> sectionToChunkToExpireCount = new ConcurrentLong2ReferenceChainedHashTable<>();
++    // Pulse start - Deadline-based ticket expiry
++    // Timed tickets store an absolute expire tick instead of a countdown that had to be decremented every tick.
++    // Each section tracks the earliest deadline per chunk, so tick() only scans chunks that can actually expire.
++    // Moving players leave trails of PLAYER_TICKET_DELAYED tickets (delay-chunk-unloads-by, 10s by default);
++    // previously every one of them was visited every tick.
++    private static final class ExpireSection extends Long2IntOpenHashMap {
++        final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap chunkDeadline = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
++        long nextDeadline = Long.MAX_VALUE;
++
++        ExpireSection() {
++            this.chunkDeadline.defaultReturnValue(Long.MIN_VALUE); // unknown deadline -> treat as due (safe fallback)
++        }
++    }
++
++    private void pulse$noteDeadline(final long chunkKey, final int chunkX, final int chunkZ, final long deadline) {
++        final int sectionShift = ((ChunkSystemServerLevel)this.world).moonrise$getRegionChunkShift();
++        final Long2IntOpenHashMap counts = this.sectionToChunkToExpireCount.get(CoordinateUtils.getChunkKey(chunkX >> sectionShift, chunkZ >> sectionShift));
++        if (counts instanceof ExpireSection section) {
++            if (!section.chunkDeadline.containsKey(chunkKey) || deadline < section.chunkDeadline.get(chunkKey)) {
++                section.chunkDeadline.put(chunkKey, deadline);
++            }
++            if (deadline < section.nextDeadline) {
++                section.nextDeadline = deadline;
++            }
++        }
++    }
++    // Pulse end - Deadline-based ticket expiry
+     final ChunkUnloadQueue unloadQueue;
+ 
+     private final ConcurrentLong2ReferenceChainedHashTable<NewChunkHolder> chunkHolders = ConcurrentLong2ReferenceChainedHashTable.createWithCapacity(16384, 0.25f);
+     private final ServerLevel world;
+     private final ChunkTaskScheduler taskScheduler;
+-    private long currentTick;
++    private volatile long currentTick; // Pulse - Deadline-based ticket expiry: read by off-thread ticket adds
+ 
+     private final ArrayDeque<NewChunkHolder> pendingFullLoadUpdate = new ArrayDeque<>();
+     private final MultiThreadedQueue<NewChunkHolder> offThreadPendingFullLoadUpdate = new MultiThreadedQueue<>();
+@@ -568,7 +595,7 @@ public final class ChunkHolderManager {
+         );
+ 
+         this.sectionToChunkToExpireCount.computeIfAbsent(sectionKey, (final long keyInMap) -> {
+-            return new Long2IntOpenHashMap();
++            return new ExpireSection(); // Pulse - Deadline-based ticket expiry
+         }).addTo(chunkKey, 1);
+     }
+ 
+@@ -586,6 +613,7 @@ public final class ChunkHolderManager {
+ 
+         if (prevCount == 1) {
+             removeCounts.remove(chunkKey);
++            if (removeCounts instanceof ExpireSection section) section.chunkDeadline.remove(chunkKey); // Pulse - Deadline-based ticket expiry
+             if (removeCounts.isEmpty()) {
+                 this.sectionToChunkToExpireCount.remove(sectionKey);
+             }
+@@ -599,7 +627,7 @@ public final class ChunkHolderManager {
+     }
+ 
+     <T> boolean addTicketAtLevel(final TicketType type, final long chunk, final int level, final T identifier, final boolean lock) {
+-        final long removeDelay = type.timeout() <= 0 ? NO_TIMEOUT_MARKER : type.timeout();
++        final long removeDelay = type.timeout() <= 0 ? NO_TIMEOUT_MARKER : this.currentTick + type.timeout(); // Pulse - Deadline-based ticket expiry: absolute expire tick
+         if (level > MAX_TICKET_LEVEL) {
+             return false;
+         }
+@@ -635,6 +663,7 @@ public final class ChunkHolderManager {
+                 }
+                 this.addTicketCounter(type, chunk);
+             }
++            if (removeDelay != NO_TIMEOUT_MARKER) this.pulse$noteDeadline(chunk, chunkX, chunkZ, removeDelay); // Pulse - Deadline-based ticket expiry
+ 
+             if (levelBefore != levelAfter) {
+                 this.updateTicketLevel(chunk, levelAfter);
+@@ -706,8 +735,11 @@ public final class ChunkHolderManager {
+             // we should not change the ticket levels while the target region may be ticking
+             if (oldLevel != newLevel) {
+                 final Ticket unknownTicket = new Ticket(TicketType.UNKNOWN, level);
++                final long unknownDeadline = this.currentTick + TicketType.UNKNOWN.timeout(); // Pulse - Deadline-based ticket expiry
++                ((ChunkSystemTicket<?>)(Object)unknownTicket).moonrise$setRemoveDelay(unknownDeadline); // Pulse - Deadline-based ticket expiry
+                 if (ticketsAtChunk.add(unknownTicket)) {
+                     this.addExpireCount(chunkX, chunkZ);
++                    this.pulse$noteDeadline(chunk, chunkX, chunkZ, unknownDeadline); // Pulse - Deadline-based ticket expiry
+                     this.addTicketCounter(TicketType.UNKNOWN, chunk);
+                 } else {
+                     throw new IllegalStateException("Should have been able to add " + unknownTicket + " to " + ticketsAtChunk);
+@@ -798,14 +830,12 @@ public final class ChunkHolderManager {
+     }
+ 
+     // ret true if expired
+-    public static boolean tickTicket(final Ticket ticket) {
+-        long removeDelay = ((ChunkSystemTicket<?>)(Object)ticket).moonrise$getRemoveDelay();
++    public static boolean tickTicket(final Ticket ticket, final long currentTick) { // Pulse - Deadline-based ticket expiry
++        final long removeDelay = ((ChunkSystemTicket<?>)(Object)ticket).moonrise$getRemoveDelay();
+         if (removeDelay == NO_TIMEOUT_MARKER) {
+             return false;
+         }
+-        --removeDelay;
+-        ((ChunkSystemTicket<?>)(Object)ticket).moonrise$setRemoveDelay(removeDelay);
+-        return removeDelay <= 0L;
++        return removeDelay <= currentTick; // Pulse - Deadline-based ticket expiry: removeDelay is the absolute expire tick
+     }
+ 
+     public void tick() {
+@@ -844,6 +874,14 @@ public final class ChunkHolderManager {
+                     // lost to some race
+                     continue;
+                 }
++                // Pulse start - Deadline-based ticket expiry
++                final ExpireSection expireSection = (ExpireSection)chunkToExpireCount;
++                final long tickNow = this.currentTick;
++                if (expireSection.nextDeadline > tickNow) {
++                    continue; // nothing in this section can expire yet (finally block still unlocks)
++                }
++                long sectionNext = Long.MAX_VALUE;
++                // Pulse end - Deadline-based ticket expiry
+ 
+                 for (final Iterator<Long2IntMap.Entry> iterator1 = chunkToExpireCount.long2IntEntrySet().fastIterator(); iterator1.hasNext();) {
+                     final Long2IntMap.Entry entry = iterator1.next();
+@@ -851,13 +889,21 @@ public final class ChunkHolderManager {
+                     final long chunkKey = entry.getLongKey();
+                     final int expireCount = entry.getIntValue();
+ 
++                    // Pulse start - Deadline-based ticket expiry
++                    final long chunkDue = expireSection.chunkDeadline.get(chunkKey);
++                    if (chunkDue > tickNow) {
++                        sectionNext = Math.min(sectionNext, chunkDue);
++                        continue;
++                    }
++                    // Pulse end - Deadline-based ticket expiry
++
+                     final TicketSet tickets = this.tickets.get(chunkKey);
+                     final int levelBefore = getTicketLevelAt(tickets);
+ 
+                     if (tickets.size() > removedList.length) {
+                         removedList = new Ticket[tickets.size()];
+                     }
+-                    final int removed = tickets.expireAndRemoveInto(removedList);
++                    final int removed = tickets.expireAndRemoveInto(removedList, tickNow); // Pulse - Deadline-based ticket expiry
+                     final int levelAfter = getTicketLevelAt(tickets);
+ 
+                     if (tickets.isEmpty()) {
+@@ -869,6 +915,22 @@ public final class ChunkHolderManager {
+ 
+                     final int newExpireCount = expireCount - removed;
+ 
++                    // Pulse start - Deadline-based ticket expiry: recompute this chunk's earliest remaining deadline
++                    if (newExpireCount != 0) {
++                        long chunkNext = Long.MAX_VALUE;
++                        for (final Ticket remaining : tickets) {
++                            final long d = ((ChunkSystemTicket<?>)(Object)remaining).moonrise$getRemoveDelay();
++                            if (d != NO_TIMEOUT_MARKER && d < chunkNext) {
++                                chunkNext = d;
++                            }
++                        }
++                        expireSection.chunkDeadline.put(chunkKey, chunkNext);
++                        sectionNext = Math.min(sectionNext, chunkNext);
++                    } else {
++                        expireSection.chunkDeadline.remove(chunkKey);
++                    }
++                    // Pulse end - Deadline-based ticket expiry
++
+                     if (newExpireCount == expireCount) {
+                         continue;
+                     }
+@@ -884,6 +946,7 @@ public final class ChunkHolderManager {
+                     }
+                 }
+ 
++                expireSection.nextDeadline = sectionNext; // Pulse - Deadline-based ticket expiry
+                 if (chunkToExpireCount.isEmpty()) {
+                     this.sectionToChunkToExpireCount.remove(sectionKey);
+                 }
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/TicketSet.java b/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/TicketSet.java
+index d8db8894324276eb3ec58b4883c5635b44c57847..efb5a3d3ec77eb8557916b8ff892898101368a1e 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/TicketSet.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/util/stream/TicketSet.java
+@@ -170,7 +170,7 @@ public final class TicketSet extends AbstractSet<Ticket> {
+         return true;
+     }
+ 
+-    public int expireAndRemoveInto(final Ticket[] array) {
++    public int expireAndRemoveInto(final Ticket[] array, final long currentTick) { // Pulse - Deadline-based ticket expiry
+         Objects.checkFromIndexSize(0, this.size, array.length);
+ 
+         int removed = 0;
+@@ -184,7 +184,7 @@ public final class TicketSet extends AbstractSet<Ticket> {
+             }
+ 
+             final Ticket ticket = tickets[i++];
+-            if (!ChunkHolderManager.tickTicket(ticket)) {
++            if (!ChunkHolderManager.tickTicket(ticket, currentTick)) {
+                 continue;
+             }
+             array[removed++] = ticket;
+@@ -197,7 +197,7 @@ public final class TicketSet extends AbstractSet<Ticket> {
+ 
+         for (; i < len; ++i) {
+             final Ticket curr = tickets[i];
+-            if (!ChunkHolderManager.tickTicket(curr)) { // if test throws we're screwed
++            if (!ChunkHolderManager.tickTicket(curr, currentTick)) { // if test throws we're screwed
+                 tickets[lastIndex++] = curr;
+             } else {
+                 array[removed++] = curr;
