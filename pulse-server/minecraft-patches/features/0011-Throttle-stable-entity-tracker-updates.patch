@@ -11,18 +11,18 @@ entity moved more than 2 blocks, the chunk's nearby-player list changed, or
 every performance.tracker.update-interval ticks (default 5, 1 = vanilla).
 
 diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
-index 2356ae8662d30459ffebefccfd62aec38ea04ca4..12f0af9ab6e428d1469754a2ff8a6f67990be7c5 100644
+index 2356ae8662d30459ffebefccfd62aec38ea04ca4..1fd576d3ef8f23a56acd2dcb1591602625359613 100644
 --- a/net/minecraft/server/level/ChunkMap.java
 +++ b/net/minecraft/server/level/ChunkMap.java
-@@ -1220,6 +1220,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -1219,6 +1219,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         private long lastChunkUpdate = -1L;
          private ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk lastTrackedChunk;
  
-         @Override
 +        private double pulse$lastFullX = Double.NaN, pulse$lastFullZ = Double.NaN; // Pulse - Throttle stable entity tracker updates
 +
+         @Override
          public final void moonrise$tick(final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk chunk) {
              if (chunk == null) {
-                 this.moonrise$clearPlayers();
 @@ -1239,6 +1241,23 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
              this.lastChunkUpdate = currChunkUpdate;
              this.lastTrackedChunk = chunk;
