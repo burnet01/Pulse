@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 16:57:10 -0600
+Subject: [PATCH] Throttle crowded player movement broadcasts
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index baca904119cf78fccaabd258059f509db9733015..8efd1c2f4789bf5cee683094e04ce65cca4a73e6 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1570,14 +1570,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         }
+ 
+         private boolean pulse$throttleable(final Packet<?> packet) {
+-            return dev.pulsemc.pulse.ConfigManager.farTrackInterval > 1 && this.entity instanceof ServerPlayer
+-                && !this.entity.isPassenger() && !this.entity.isVehicle()
++            return (dev.pulsemc.pulse.ConfigManager.farTrackInterval > 1 || this.pulse$crowdThrottled())
++                && this.entity instanceof ServerPlayer && !this.entity.isPassenger() && !this.entity.isVehicle()
+                 && (packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Pos
+                     || packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.PosRot
+                     || packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Rot
+                     || packet instanceof net.minecraft.network.protocol.game.ClientboundRotateHeadPacket);
+         }
+ 
++        private boolean pulse$crowdThrottled() {
++            return dev.pulsemc.pulse.ConfigManager.crowdTrackInterval > 1
++                && this.seenBy.size() >= dev.pulsemc.pulse.ConfigManager.crowdTrackViewers;
++        }
++
+         private static int pulse$send(final ServerPlayerConnection connection, final Packet<? super ClientGamePacketListener> packet,
+                                       final boolean fast, final boolean aggregateMetrics) {
+             if (fast && connection instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl listener) {
+@@ -1594,8 +1599,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 ++this.pulse$seq;
+             }
+             final boolean isPos = packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket move && move.hasPosition();
+-            final int interval = dev.pulsemc.pulse.ConfigManager.farTrackInterval;
++            final int farInterval = dev.pulsemc.pulse.ConfigManager.farTrackInterval;
+             final double farSq = (double) dev.pulsemc.pulse.ConfigManager.farTrackDistance * dev.pulsemc.pulse.ConfigManager.farTrackDistance;
++            final int crowdInterval = this.pulse$crowdThrottled() ? dev.pulsemc.pulse.ConfigManager.crowdTrackInterval : 1;
++            final double crowdSq = crowdInterval > 1
++                ? (double) dev.pulsemc.pulse.ConfigManager.crowdTrackDistance * dev.pulsemc.pulse.ConfigManager.crowdTrackDistance
++                : Double.POSITIVE_INFINITY;
+             final double ex = this.entity.getX();
+             final double ez = this.entity.getZ();
+             final boolean fast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(packet);
+@@ -1614,7 +1623,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 }
+                 final double dx = viewer.getX() - ex;
+                 final double dz = viewer.getZ() - ez;
+-                if (dx * dx + dz * dz > farSq && (this.pulse$seq + slot) % interval != 0) {
++                final double distanceSq = dx * dx + dz * dz;
++                int interval = distanceSq > farSq ? farInterval : 1;
++                if (distanceSq > crowdSq) {
++                    interval = Math.max(interval, crowdInterval);
++                }
++                if (interval > 1 && (this.pulse$seq + slot) % interval != 0) {
+                     this.pulse$setStale(slot);
+                     continue;
+                 }

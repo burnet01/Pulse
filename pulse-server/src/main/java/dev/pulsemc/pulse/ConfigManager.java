@@ -103,6 +103,9 @@ public class ConfigManager {
     public static int farTrackDistance = 32;
     public static int trackerChangeInterval = 3;
     public static int farTrackInterval = 3;
+    public static int crowdTrackInterval = 1;
+    public static int crowdTrackViewers = 128;
+    public static int crowdTrackDistance = 8;
     public static boolean mobFootsteps = true;
     public static int despawnCheckInterval = 4;
     public static boolean ambientSleep = true;
@@ -301,6 +304,18 @@ public class ConfigManager {
             farTrackInterval = new Setting<>(config, "performance.tracker.far-player-interval", 3)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Far player interval must be >= 1! Provided: %s")
+                    .get();
+            crowdTrackInterval = new Setting<>(config, "performance.tracker.crowd-player-interval", 1)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Crowd player interval must be >= 1! Provided: %s")
+                    .get();
+            crowdTrackViewers = new Setting<>(config, "performance.tracker.crowd-player-viewers", 128)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Crowd player viewer threshold must be >= 1! Provided: %s")
+                    .get();
+            crowdTrackDistance = new Setting<>(config, "performance.tracker.crowd-player-distance", 8)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Crowd player distance must be >= 0! Provided: %s")
                     .get();
             final String[] spawnerKeys = {"min-delay", "max-delay", "spawn-count", "max-nearby-entities", "required-player-range", "spawn-range"};
             final int[] newSpawnerValues = new int[spawnerKeys.length];
@@ -868,6 +883,11 @@ public class ConfigManager {
                 far-player-distance: 32
                 # 1 = vanilla (every update).
                 far-player-interval: 3
+                # Reduce movement updates for players with at least this many viewers.
+                # Interval 1 disables crowd throttling. Viewers inside the distance keep normal close-range updates.
+                crowd-player-viewers: 128
+                crowd-player-distance: 8
+                crowd-player-interval: 1
                 # Threads that scan entity/player pairs for range changes in parallel. Adding/removing entities,
                 # events and packets stay on the main thread. 0 = auto (half the CPUs, max 4), 1 = off.
                 threads: 0

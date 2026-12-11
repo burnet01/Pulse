@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 16:54:29 -0600
+Subject: [PATCH] Fast queue nearby sound broadcasts
+
+
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index e38003e1014f75af5175e5cdb1ea185b0b139588..04a829f02ebf0f74ee81a75b725d7cf3f77bcb22 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -973,9 +973,12 @@ public abstract class PlayerList {
+                 final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk tracked = level.moonrise$getNearbyPlayers().getChunk(net.minecraft.util.Mth.floor(x) >> 4, net.minecraft.util.Mth.floor(z) >> 4);
+                 final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearby = tracked == null ? null : tracked.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_SMALL);
+                 if (nearby != null) {
++                    final boolean fastSound = dev.pulsemc.pulse.network.PulseBuffer.canFastSoundBroadcast(packet);
++                    final boolean aggregateMetrics = dev.pulsemc.pulse.ConfigManager.aggregateBroadcastMetrics;
+                     final double radiusSq = radius * radius;
+                     final ServerPlayer[] raw = nearby.getRawDataUnchecked();
+                     final org.bukkit.entity.Entity exceptBukkit = except == null ? null : except.getBukkitEntity();
++                    int sent = 0;
+                     for (int i = 0, len = nearby.size(); i < len; ++i) {
+                         final ServerPlayer serverPlayer = raw[i];
+                         if (serverPlayer == except) {
+@@ -984,9 +987,16 @@ public abstract class PlayerList {
+                         final double d = x - serverPlayer.getX(), d1 = y - serverPlayer.getY(), d2 = z - serverPlayer.getZ();
+                         if (d * d + d1 * d1 + d2 * d2 < radiusSq
+                             && (exceptBukkit == null || serverPlayer.getBukkitEntity().canSee(exceptBukkit))) {
+-                            serverPlayer.connection.send(packet);
++                            if (fastSound) {
++                                sent += serverPlayer.connection.pulse$broadcastSend(packet, aggregateMetrics);
++                            } else {
++                                serverPlayer.connection.send(packet);
++                            }
+                         }
+                     }
++                    if (sent != 0) {
++                        dev.pulsemc.pulse.metrics.Metrics.logicalCounter.addAndGet(sent);
++                    }
+                 }
+                 return;
+             }

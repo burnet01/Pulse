@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 16:52:21 -0600
+Subject: [PATCH] Count fast packets once per broadcast
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 8fa1e38a60e225132a0b59ae1be6ed3be26d3517..baca904119cf78fccaabd258059f509db9733015 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1578,12 +1578,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                     || packet instanceof net.minecraft.network.protocol.game.ClientboundRotateHeadPacket);
+         }
+ 
+-        private static void pulse$send(final ServerPlayerConnection connection, final Packet<? super ClientGamePacketListener> packet, final boolean fast) {
++        private static int pulse$send(final ServerPlayerConnection connection, final Packet<? super ClientGamePacketListener> packet,
++                                      final boolean fast, final boolean aggregateMetrics) {
+             if (fast && connection instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl listener) {
+-                listener.pulse$broadcastSend(packet);
+-            } else {
+-                connection.send(packet);
++                return listener.pulse$broadcastSend(packet, aggregateMetrics);
+             }
++            connection.send(packet);
++            return 0;
+         }
+ 
+         private void pulse$sendThrottled(final Packet<? super ClientGamePacketListener> packet) {
+@@ -1601,11 +1602,14 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             Packet<? super ClientGamePacketListener> sync = null;
+             Packet<? super ClientGamePacketListener> head = null;
+             boolean syncFast = false;
++            boolean headFast = false;
++            final boolean aggregateMetrics = dev.pulsemc.pulse.ConfigManager.aggregateBroadcastMetrics;
++            int sent = 0;
+             for (final ServerPlayerConnection connection : this.seenBy) {
+                 final ServerPlayer viewer = connection.getPlayer();
+                 final int slot = viewer.pulse$trackerSlot;
+                 if (slot < 0 || PULSE_SLOT_OWNERS[slot] != viewer) {
+-                    pulse$send(connection, packet, fast);
++                    sent += pulse$send(connection, packet, fast, aggregateMetrics);
+                     continue;
+                 }
+                 final double dx = viewer.getX() - ex;
+@@ -1619,13 +1623,17 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                         sync = net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket.of(this.entity);
+                         head = new net.minecraft.network.protocol.game.ClientboundRotateHeadPacket(this.entity, net.minecraft.util.Mth.packDegrees(this.entity.getYHeadRot()));
+                         syncFast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(sync);
++                        headFast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(head);
+                     }
+-                    pulse$send(connection, sync, syncFast);
+-                    pulse$send(connection, head, syncFast);
++                    sent += pulse$send(connection, sync, syncFast, aggregateMetrics);
++                    sent += pulse$send(connection, head, headFast, aggregateMetrics);
+                     this.pulse$clearStale(slot);
+                     continue;
+                 }
+-                pulse$send(connection, packet, fast); // rotations are absolute: safe for stale viewers too
++                sent += pulse$send(connection, packet, fast, aggregateMetrics); // rotations are absolute: safe for stale viewers too
++            }
++            if (sent != 0) {
++                dev.pulsemc.pulse.metrics.Metrics.logicalCounter.addAndGet(sent);
+             }
+         }
+ 
+@@ -1638,6 +1646,9 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             Packet<? super ClientGamePacketListener> sync = null;
+             Packet<? super ClientGamePacketListener> head = null;
+             boolean fast = false;
++            boolean headFast = false;
++            final boolean aggregateMetrics = dev.pulsemc.pulse.ConfigManager.aggregateBroadcastMetrics;
++            int sent = 0;
+             for (final ServerPlayerConnection connection : this.seenBy) {
+                 final ServerPlayer viewer = connection.getPlayer();
+                 final int slot = viewer.pulse$trackerSlot;
+@@ -1650,11 +1661,15 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                         this.entity.onGround());
+                     head = new net.minecraft.network.protocol.game.ClientboundRotateHeadPacket(this.entity, net.minecraft.util.Mth.packDegrees(this.entity.getYHeadRot()));
+                     fast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(sync);
++                    headFast = dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(head);
+                 }
+-                pulse$send(connection, sync, fast);
+-                pulse$send(connection, head, fast);
++                sent += pulse$send(connection, sync, fast, aggregateMetrics);
++                sent += pulse$send(connection, head, headFast, aggregateMetrics);
+             }
+             java.util.Arrays.fill(this.pulse$stale, 0L);
++            if (sent != 0) {
++                dev.pulsemc.pulse.metrics.Metrics.logicalCounter.addAndGet(sent);
++            }
+         }
+         // Pulse end - Far viewer throttle
+ 
+@@ -1868,12 +1883,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             // Pulse end - Far viewer throttle
+             // Pulse start - Fast entity broadcast
+             if (!this.seenBy.isEmpty() && dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(packet)) {
++                final boolean aggregateMetrics = dev.pulsemc.pulse.ConfigManager.aggregateBroadcastMetrics;
++                int sent = 0;
+                 for (ServerPlayerConnection serverPlayerConnection : this.seenBy) {
+-                    if (serverPlayerConnection instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl listener) {
+-                        listener.pulse$broadcastSend(packet);
+-                    } else {
+-                        serverPlayerConnection.send(packet);
+-                    }
++                    sent += pulse$send(serverPlayerConnection, packet, true, aggregateMetrics);
++                }
++                if (sent != 0) {
++                    dev.pulsemc.pulse.metrics.Metrics.logicalCounter.addAndGet(sent);
+                 }
+                 return;
+             }
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index 2b4aaab24983a77e3e9a53c5ce286406fe843a89..7899c3429d475afd22f90b93035139bbd3c3af1e 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -357,13 +357,15 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+     }
+ 
+     // Pulse start - Fast entity broadcast
+-    public final void pulse$broadcastSend(final Packet<?> packet) {
++    public final int pulse$broadcastSend(final Packet<?> packet, final boolean aggregateMetrics) {
+         if (this.processedDisconnect) {
+-            return;
++            return 0;
+         }
+-        if (this.pulseBuffer == null || !this.pulseBuffer.pulse$fastQueue(packet)) {
+-            this.send(packet, null);
++        if (this.pulseBuffer != null && this.pulseBuffer.pulse$fastQueue(packet, aggregateMetrics)) {
++            return aggregateMetrics ? 1 : 0;
+         }
++        this.send(packet, null);
++        return 0;
+     }
+     // Pulse end - Fast entity broadcast
+ 
