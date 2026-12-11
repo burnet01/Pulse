@@ -32,6 +32,10 @@ public final class MemoryReleaser {
                 System.out.println("[Pulse] Idle memory release is on, but -Xms equals -Xmx, so the JVM keeps all of its heap."
                     + " Start with a lower -Xms (for example -Xms1G) to let Pulse return unused memory when the server is empty.");
             }
+            if (ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-XX:+DisableExplicitGC")) {
+                System.out.println("[Pulse] Idle memory release is on, but -XX:+DisableExplicitGC (part of Aikar's flags) blocks it."
+                    + " Remove that flag, or use ZGC (-XX:+UseZGC), which returns unused memory by itself.");
+            }
         }
         if (!Bukkit.getOnlinePlayers().isEmpty()) {
             emptySince = -1L;
