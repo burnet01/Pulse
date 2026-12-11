@@ -14,7 +14,7 @@ paper-world-defaults.yml:
 - prevent-moving-into-unloaded-chunks: true
 
 diff --git a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
-index d34e627f8b6711d443553af74113d096b783b36d..96b3d2d3e5d13597ba8c76ac8ffad0399b5b1ac6 100644
+index d34e627f8b6711d443553af74113d096b783b36d..166baa5b57b32ea4264030ddcb00028be3be9d2e 100644
 --- a/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
 +++ b/src/main/java/io/papermc/paper/configuration/WorldConfiguration.java
 @@ -149,8 +149,8 @@ public class WorldConfiguration extends ConfigurationPart {
@@ -67,12 +67,15 @@ index d34e627f8b6711d443553af74113d096b783b36d..96b3d2d3e5d13597ba8c76ac8ffad039
          public int wetFarmland = 1;
          public int dryFarmland = 1;
          public Table<EntityType<?>, String, Integer> sensor = Util.make(HashBasedTable.create(), table -> table.put(EntityType.VILLAGER, "secondarypoisensor", 40));
-@@ -568,7 +568,7 @@ public class WorldConfiguration extends ConfigurationPart {
+@@ -568,9 +568,9 @@ public class WorldConfiguration extends ConfigurationPart {
      public Misc misc;
  
      public class Misc extends ConfigurationPart {
 -        public boolean updatePathfindingOnBlockUpdate = true;
 +        public boolean updatePathfindingOnBlockUpdate = false; // Pulse - Aggressive performance defaults
          public boolean showSignClickCommandFailureMsgsToPlayer = false;
-         public RedstoneImplementation redstoneImplementation = RedstoneImplementation.VANILLA;
+-        public RedstoneImplementation redstoneImplementation = RedstoneImplementation.VANILLA;
++        public RedstoneImplementation redstoneImplementation = RedstoneImplementation.ALTERNATE_CURRENT; // Pulse - Aggressive performance defaults
          public AlternateCurrentUpdateOrder alternateCurrentUpdateOrder = AlternateCurrentUpdateOrder.HORIZONTAL_FIRST_OUTWARD;
+         public boolean disableEndCredits = false;
+         public DoubleOr.Default maxLeashDistance = DoubleOr.Default.USE_DEFAULT;
