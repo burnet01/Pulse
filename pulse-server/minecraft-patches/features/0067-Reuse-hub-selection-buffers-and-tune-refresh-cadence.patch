@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 16:49:42 -0600
+Subject: [PATCH] Reuse hub selection buffers and tune refresh cadence
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 443c58cb6f38eb94d900039a41289775b8a7a383..8fa1e38a60e225132a0b59ae1be6ed3be26d3517 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1081,9 +1081,9 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     // Pulse start - Hub mode
+     // Inside hub areas every player normally tracks every other player: tracker work and packets grow with the square
+     // of the player count. Each player in a hub instead sees only its nearest PulseHub.getMaxVisiblePlayers() other
+-    // hub players, recomputed once a second (staggered). Players already visible get a 10% distance bonus so the edge
++    // hub players, recomputed on a staggered interval. Players already visible get a 20% distance bonus so the edge
+     // of the set does not flicker. The tracker applies the set within its normal re-check interval.
+-    private static final int PULSE_HUB_REFRESH = 20;
++    private static final int PULSE_HUB_AREA_CHECK_INTERVAL = 20;
+ 
+     static boolean pulse$hubHides(final ServerPlayer viewer, final Entity entity) {
+         if (!viewer.pulse$inHub || !(entity instanceof ServerPlayer target) || !target.pulse$inHub || !dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()) {
+@@ -1095,6 +1095,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+ 
+     private double[] pulse$hubDistances = new double[64];
++    private double[] pulse$hubSelection = new double[64];
+     private ServerPlayer[] pulse$hubCandidates = new ServerPlayer[64];
+     private boolean[] pulse$hubWasVisible = new boolean[64];
+ 
+@@ -1105,13 +1106,15 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         }
+         final String worldName = this.level.getWorld().getName();
+         final int tick = net.minecraft.server.MinecraftServer.currentTick;
++        final int refreshInterval = dev.pulsemc.pulse.ConfigManager.hubRefreshInterval;
+         for (int i = 0, len = players.size(); i < len; ++i) {
+             final ServerPlayer viewer = players.get(i);
+-            if ((tick + viewer.getId()) % PULSE_HUB_REFRESH != 0) {
+-                continue;
++            final int phase = tick + viewer.getId();
++            final boolean wasInHub = viewer.pulse$inHub;
++            if (phase % PULSE_HUB_AREA_CHECK_INTERVAL == 0) {
++                viewer.pulse$inHub = dev.pulsemc.pulse.api.hub.PulseHub.isInHub(worldName, viewer.getX(), viewer.getZ());
+             }
+-            viewer.pulse$inHub = dev.pulsemc.pulse.api.hub.PulseHub.isInHub(worldName, viewer.getX(), viewer.getZ());
+-            if (viewer.pulse$inHub) {
++            if (viewer.pulse$inHub && (!wasInHub || phase % refreshInterval == 0)) {
+                 this.pulse$computeHubSet(viewer);
+             }
+         }
+@@ -1140,6 +1143,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 }
+                 if (count == this.pulse$hubDistances.length) {
+                     this.pulse$hubDistances = java.util.Arrays.copyOf(this.pulse$hubDistances, count * 2);
++                    this.pulse$hubSelection = new double[count * 2];
+                     this.pulse$hubCandidates = java.util.Arrays.copyOf(this.pulse$hubCandidates, count * 2);
+                     this.pulse$hubWasVisible = java.util.Arrays.copyOf(this.pulse$hubWasVisible, count * 2);
+                 }
+@@ -1150,9 +1154,9 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             }
+         }
+         double threshold = Double.POSITIVE_INFINITY;
+-        if (count > cap) {
+-            final double[] scratch = java.util.Arrays.copyOf(this.pulse$hubDistances, count);
+-            threshold = pulse$select(scratch, cap - 1);
++        if (cap > 0 && count > cap) {
++            System.arraycopy(this.pulse$hubDistances, 0, this.pulse$hubSelection, 0, count);
++            threshold = pulse$select(this.pulse$hubSelection, count, cap - 1);
+         }
+         final int words = (PULSE_SLOT_OWNERS.length >>> 6) + 1;
+         final long[] visible = old.length >= words ? old : new long[words];
+@@ -1182,9 +1186,9 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+ 
+     // k-th smallest (0-based) by quickselect; reorders the array.
+-    private static double pulse$select(final double[] a, final int k) {
++    private static double pulse$select(final double[] a, final int length, final int k) {
+         int lo = 0;
+-        int hi = a.length - 1;
++        int hi = length - 1;
+         while (lo < hi) {
+             final double pivot = a[(lo + hi) >>> 1];
+             int i = lo;
