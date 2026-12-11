@@ -417,6 +417,14 @@ public class ConfigManager {
               # If false, server behaves like vanilla Paper.
               enabled: true
 
+            # Startup optimizer
+            startup-optimizer:
+              # On startup, tune server.properties, bukkit.yml and spigot.yml for performance (view/simulation distance,
+              # activation and tracking ranges, item merging, spawn limits, hopper checks, async chunk writes, ...).
+              # Only settings still at their vanilla default are changed, each only once (see pulse-optimized.txt),
+              # so your own edits are never overwritten.
+              enabled: true
+
             # Advancements
             advancements:
               # false = the server has no advancements at all: none are loaded, no criteria are checked, nothing is
