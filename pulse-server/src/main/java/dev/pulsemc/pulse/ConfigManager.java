@@ -41,6 +41,7 @@ public class ConfigManager {
 
     // Performance - Entities
     public static boolean skipIdleTravel = true;
+    public static boolean staggerIdleMobGoals = true;
 
     // Performance - Waypoints (locator bar)
     public static int waypointUpdateInterval = 10;
@@ -167,6 +168,9 @@ public class ConfigManager {
 
             // Performance - Entities
             skipIdleTravel = new Setting<>(config, "performance.entities.skip-idle-travel", true)
+                    .validateType(Boolean.class)
+                    .get();
+            staggerIdleMobGoals = new Setting<>(config, "performance.entities.stagger-idle-mob-goals", true)
                     .validateType(Boolean.class)
                     .get();
 
@@ -417,6 +421,9 @@ public class ConfigManager {
               entities:
                 # Skip the physics step for mobs standing still on solid ground with no movement input.
                 skip-idle-travel: true
+                # Skip alternate checks for new ordinary goals on resting, targetless mobs.
+                # Running goals, target acquisition, navigation and physics keep their usual cadence.
+                stagger-idle-mob-goals: true
                 # Skip per-tick bookkeeping that cannot change anything, such as powder snow slowdown checks for
                 # entities that are not frozen.
                 cheap-checks: true
