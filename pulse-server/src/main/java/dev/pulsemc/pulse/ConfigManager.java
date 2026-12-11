@@ -68,6 +68,7 @@ public class ConfigManager {
     public static int idlePlayerInterval = 4;
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
+    public static int pickupInterval = 2;
     public static int despawnCheckInterval = 4;
     public static boolean ambientSleep = true;
 
@@ -253,6 +254,10 @@ public class ConfigManager {
             despawnCheckInterval = new Setting<>(config, "performance.entities.despawn-check-interval", 4)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
+                    .get();
+            pickupInterval = new Setting<>(config, "performance.players.pickup-interval", 2)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Pickup interval must be >= 1! Provided: %s")
                     .get();
             tntMerge = new Setting<>(config, "performance.entities.merge-tnt", true)
                     .validateType(Boolean.class)
@@ -571,6 +576,9 @@ public class ConfigManager {
                 # Add play time, time since death/rest and crouch time to statistics once a second instead of every
                 # tick. These never fire Bukkit events; values are flushed before player data is saved.
                 batch-time-statistics: true
+                # Players look for items/xp/arrows to pick up every this many ticks (staggered) instead of every
+                # tick. 1 = vanilla.
+                pickup-interval: 2
                 # Players that have stood still for a second, surrounded only by blocks with no touch effects (no
                 # portals, fire, berry bushes, cobwebs, plates, magma, liquids...), run block-effect and entity-push
                 # checks once every this many ticks instead of every tick. 1 = vanilla.
