@@ -67,6 +67,7 @@ public class ConfigManager {
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
     public static boolean cheapEntityChecks = true;
+    public static boolean tntMerge = true;
     public static int despawnCheckInterval = 4;
     public static boolean ambientSleep = true;
 
@@ -252,6 +253,9 @@ public class ConfigManager {
             despawnCheckInterval = new Setting<>(config, "performance.entities.despawn-check-interval", 4)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
+                    .get();
+            tntMerge = new Setting<>(config, "performance.entities.merge-tnt", true)
+                    .validateType(Boolean.class)
                     .get();
             cheapEntityChecks = new Setting<>(config, "performance.entities.cheap-checks", true)
                     .validateType(Boolean.class)
@@ -541,6 +545,9 @@ public class ConfigManager {
                 # Skip per-tick bookkeeping that cannot change anything, such as powder snow slowdown checks for
                 # entities that are not frozen.
                 cheap-checks: true
+                # Cannon optimization: TNT that ends up in exactly the same state (position, motion, fuse) is merged
+                # into one entity that explodes once per merged TNT. Same blasts and timing; far fewer entities.
+                merge-tnt: true
                 # Mobs look for their nearest player to decide despawning once every this many ticks (staggered)
                 # instead of every tick. The random far-away despawn chance is scaled to keep the same rate. 1 = vanilla.
                 despawn-check-interval: 4
