@@ -71,6 +71,8 @@ public class ConfigManager {
     public static int pickupInterval = 2;
     public static boolean playerFootsteps = true;
     public static boolean leafDecay = true;
+    public static boolean sleepIdleBlockEntities = true;
+    public static int memoryReleaseIdleMinutes = 5;
     // min-delay, max-delay, spawn-count, max-nearby-entities, required-player-range, spawn-range; -1 = keep the spawner's own
     public static int[] spawnerValues = {-1, -1, -1, -1, -1, -1};
     public static int spawnerGeneration;
@@ -286,6 +288,13 @@ public class ConfigManager {
             }
             spawnerValues = newSpawnerValues;
             ++spawnerGeneration;
+            sleepIdleBlockEntities = new Setting<>(config, "performance.block-entities.sleep-idle", true)
+                    .validateType(Boolean.class)
+                    .get();
+            memoryReleaseIdleMinutes = new Setting<>(config, "memory.release-after-idle-minutes", 5)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Idle minutes must be >= 0! Provided: %s")
+                    .get();
             leafDecay = new Setting<>(config, "performance.chunks.leaf-decay", true)
                     .validateType(Boolean.class)
                     .get();
@@ -490,6 +499,12 @@ public class ConfigManager {
               # Show a countdown bossbar while SOTW is active.
               bossbar: true
 
+            # Return unused memory to the OS: when no players have been online for this many minutes, Pulse runs one
+            # garbage collection so the JVM can shrink its heap. Only works when -Xms is lower than -Xmx (with
+            # -Xms = -Xmx the JVM keeps everything it reserved). 0 = off.
+            memory:
+              release-after-idle-minutes: 5
+
             # Global spawner values, applied to every mob spawner. -1 = keep each spawner's own value (vanilla:
             # min-delay 200, max-delay 800 ticks, spawn-count 4, max-nearby-entities 6, required-player-range 16,
             # spawn-range 4). Spawners keep the values after they are applied; reloading re-applies changed ones.
@@ -665,6 +680,10 @@ public class ConfigManager {
                 shared-packets: true
             
               # Entity tracker (who can see which entity).
+              block-entities:
+                # Furnaces, brewing stands and campfires with nothing to do stop ticking until their contents change
+                # (players, hoppers and plugins wake them instantly).
+                sleep-idle: true
               tracker:
                 # Re-check every nearby player for an entity at least this often, even if nothing moved.
                 # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
