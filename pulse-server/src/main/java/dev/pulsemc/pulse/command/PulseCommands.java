@@ -21,6 +21,7 @@ public class PulseCommands {
     private static final MiniMessage mm = MiniMessage.miniMessage();
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        registerSotw(dispatcher);
         dispatcher.register(
                 Commands.literal("pulse")
                         .requires(stack -> stack.getBukkitSender().hasPermission("pulse.admin"))
@@ -41,6 +42,71 @@ public class PulseCommands {
                                 )
                         )
         );
+    }
+
+    // Start Of The World / grace period
+    private static void registerSotw(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(
+                Commands.literal("sotw")
+                        .executes(PulseCommands::sotwStatus)
+                        .then(Commands.literal("enable")
+                                .executes(PulseCommands::sotwOptOut))
+                        .then(Commands.literal("start")
+                                .requires(stack -> stack.getBukkitSender().hasPermission("pulse.sotw"))
+                                .then(Commands.argument("duration", StringArgumentType.greedyString())
+                                        .executes(ctx -> sotwStart(ctx, false))))
+                        .then(Commands.literal("extend")
+                                .requires(stack -> stack.getBukkitSender().hasPermission("pulse.sotw"))
+                                .then(Commands.argument("duration", StringArgumentType.greedyString())
+                                        .executes(ctx -> sotwStart(ctx, true))))
+                        .then(Commands.literal("stop")
+                                .requires(stack -> stack.getBukkitSender().hasPermission("pulse.sotw"))
+                                .executes(ctx -> {
+                                    dev.pulsemc.pulse.Sotw.stop();
+                                    ctx.getSource().getBukkitSender().sendMessage(mm.deserialize(PREFIX + "<red>SOTW stopped."));
+                                    return 1;
+                                }))
+        );
+    }
+
+    private static int sotwStatus(CommandContext<CommandSourceStack> ctx) {
+        CommandSender sender = ctx.getSource().getBukkitSender();
+        if (dev.pulsemc.pulse.Sotw.isActive()) {
+            sender.sendMessage(mm.deserialize(PREFIX + "<green>SOTW is active. <gray>Ends in <white>" + dev.pulsemc.pulse.Sotw.format(dev.pulsemc.pulse.Sotw.remainingMillis())
+                + "</white>. Use <white>/sotw enable</white> to give up your protection early."));
+        } else {
+            sender.sendMessage(mm.deserialize(PREFIX + "<gray>SOTW is not active."));
+        }
+        return 1;
+    }
+
+    private static int sotwOptOut(CommandContext<CommandSourceStack> ctx) {
+        CommandSender sender = ctx.getSource().getBukkitSender();
+        if (!(ctx.getSource().getEntity() instanceof net.minecraft.server.level.ServerPlayer player)) {
+            sender.sendMessage(mm.deserialize(PREFIX + "<red>Only players can do this."));
+        } else if (dev.pulsemc.pulse.Sotw.isOptedOut(player.getUUID())) {
+            sender.sendMessage(mm.deserialize(PREFIX + "<gray>Your SOTW protection is already disabled."));
+        } else if (dev.pulsemc.pulse.Sotw.optOut(player.getUUID())) {
+            sender.sendMessage(mm.deserialize(PREFIX + "<yellow>Your SOTW protection is disabled. You can now fight other players who did the same."));
+        } else {
+            sender.sendMessage(mm.deserialize(PREFIX + "<gray>SOTW is not active."));
+        }
+        return 1;
+    }
+
+    private static int sotwStart(CommandContext<CommandSourceStack> ctx, boolean extend) {
+        CommandSender sender = ctx.getSource().getBukkitSender();
+        long duration = dev.pulsemc.pulse.Sotw.parseDuration(StringArgumentType.getString(ctx, "duration"));
+        if (duration <= 0) {
+            sender.sendMessage(mm.deserialize(PREFIX + "<red>Invalid duration. Examples: <white>30m</white>, <white>2h</white>, <white>1h30m</white>, <white>1d</white>"));
+            return 0;
+        }
+        if (extend) {
+            dev.pulsemc.pulse.Sotw.extend(duration);
+        } else {
+            dev.pulsemc.pulse.Sotw.start(duration);
+        }
+        return 1;
     }
 
     private static CompletableFuture<Suggestions> suggestStatsTypes(CommandContext<CommandSourceStack> context, SuggestionsBuilder builder) {

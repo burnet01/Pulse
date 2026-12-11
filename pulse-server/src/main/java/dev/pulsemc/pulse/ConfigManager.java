@@ -98,6 +98,7 @@ public class ConfigManager {
     // Advancements on/off. Read before datapacks load (they load before the rest of this config), see
     // peekAdvancementsEnabled().
     public static boolean advancementsEnabled = true;
+    public static boolean sotwBossbar = true;
 
     public static boolean peekAdvancementsEnabled() {
         try {
@@ -123,6 +124,10 @@ public class ConfigManager {
             if (pulseAdvancements != advancementsEnabled) {
                 lastLoadReport.add(mm.deserialize("<yellow>advancements.enabled changes apply after a restart or /minecraft:reload"));
             }
+
+            sotwBossbar = new Setting<>(config, "sotw.bossbar", true)
+                    .validateType(Boolean.class)
+                    .get();
 
             // Core
             enabled = new Setting<>(config, "core.enabled", true)
@@ -428,6 +433,13 @@ public class ConfigManager {
               # Only settings still at their vanilla default are changed, each only once (see pulse-optimized.txt),
               # so your own edits are never overwritten.
               enabled: true
+
+            # SOTW (Start Of The World) / grace period: /sotw start <time>, /sotw extend <time>, /sotw stop
+            # (permission pulse.sotw). While active, players cannot hurt each other; /sotw shows the time left and
+            # /sotw enable lets a player give up their own protection (PvP only between players who both did).
+            sotw:
+              # Show a countdown bossbar while SOTW is active.
+              bossbar: true
 
             # Advancements
             advancements:
