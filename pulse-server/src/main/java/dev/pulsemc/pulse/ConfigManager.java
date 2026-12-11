@@ -76,6 +76,8 @@ public class ConfigManager {
     public static boolean asyncPlayerSaves = true;
     public static volatile boolean parallelWorldTicking = false;
     public static boolean asyncPathfinding = true;
+    public static boolean parallelSensors = false;
+    public static int parallelSensorThreads = 0;
     public static boolean entityCulling = false;
     public static boolean entityCullingPlayersOnly = false;
     public static double entityCullingMinDistance = 4.0;
@@ -350,6 +352,9 @@ public class ConfigManager {
             entityCulling = new Setting<>(config, "entity-culling.enabled", false).validateType(Boolean.class).get();
             entityCullingPlayersOnly = new Setting<>(config, "entity-culling.players-only", false).validateType(Boolean.class).get();
             entityCullingMinDistance = ((Number) new Setting<Object>(config, "entity-culling.min-distance", 4.0).validateType(Number.class).get()).doubleValue();
+            parallelSensors = new Setting<>(config, "performance.mobs.parallel-sensors.enabled", false).validateType(Boolean.class).get();
+            parallelSensorThreads = new Setting<>(config, "performance.mobs.parallel-sensors.threads", 0).validateType(Integer.class)
+                    .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
             asyncPathfinding = new Setting<>(config, "performance.mobs.async-pathfinding.enabled", true).validateType(Boolean.class).get();
             asyncPathThreads = new Setting<>(config, "performance.mobs.async-pathfinding.threads", 0).validateType(Integer.class)
                     .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
@@ -719,6 +724,12 @@ public class ConfigManager {
                 # path requests stay synchronous. threads: 0 = auto (cores / 3, max 4).
                 async-pathfinding:
                   enabled: true
+                  threads: 0
+                # Parallel sensor phase (opt-in, experimental): the read-only part of mob AI (nearest entities,
+                # players, items, line-of-sight checks) runs on a thread pool before entities tick. Same results; only
+                # vanilla sensors known to be read-only take part. threads: 0 = auto (cores / 2 - 1, max 4).
+                parallel-sensors:
+                  enabled: false
                   threads: 0
                 # vanilla - mobs behave normally.
                 # no-ai   - mobs have no goals, pathfinding, targeting or brains (like Bukkit setAware(false)), but
