@@ -75,6 +75,7 @@ public class ConfigManager {
     public static int[] spawnerValues = {-1, -1, -1, -1, -1, -1};
     public static int spawnerGeneration;
     public static int farTrackDistance = 32;
+    public static int trackerChangeInterval = 3;
     public static int farTrackInterval = 3;
     public static boolean mobFootsteps = true;
     public static int despawnCheckInterval = 4;
@@ -262,6 +263,10 @@ public class ConfigManager {
             despawnCheckInterval = new Setting<>(config, "performance.entities.despawn-check-interval", 4)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
+                    .get();
+            trackerChangeInterval = new Setting<>(config, "performance.tracker.change-interval", 3)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Tracker change interval must be >= 1! Provided: %s")
                     .get();
             farTrackDistance = new Setting<>(config, "performance.tracker.far-player-distance", 32)
                     .validateType(Integer.class)
@@ -665,6 +670,9 @@ public class ConfigManager {
                 # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
                 # 1 = vanilla (every tick).
                 update-interval: 5
+                # When players move between chunks nearby (but the entity itself barely moved), re-check who can see
+                # the entity on a staggered tick at most this many ticks later instead of immediately. 1 = vanilla.
+                change-interval: 3
                 # Players farther than this many blocks from a viewer send that viewer only every Nth movement update
                 # (with an exact position resync), cutting crowd packet volume roughly by N. Close range is untouched.
                 far-player-distance: 32
