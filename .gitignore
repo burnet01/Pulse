@@ -17,3 +17,5 @@ upstream
 !.idea/scopes/
 !.idea/fileColors.xml
 !.idea/scopes/**
+/bench/run
+/bench/plugin/build

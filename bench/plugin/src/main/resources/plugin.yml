@@ -1,0 +1,8 @@
+name: PulseBench
+version: 1.0
+main: dev.pulsemc.bench.PulseBench
+api-version: '1.21'
+commands:
+  bench:
+    permission: pulsebench.admin
+    usage: /bench <label NAME|factions N|clear>
