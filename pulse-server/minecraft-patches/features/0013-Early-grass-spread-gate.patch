@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:04:30 -0600
+Subject: [PATCH] Early grass spread gate
+
+Grass is the most common random-ticking block. Apply Paper's grass-spread
+tick rate in the random tick loop, before allocating a BlockPos and
+dispatching to GrassBlock.randomTick, using the same formula.
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 1f0f4cd0f39fd4137ba7f5304fe2a7b6d3d48a18..cf9f8712be0dd00f085f09fac2682e1b7ec930a1 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -969,6 +969,7 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         final int minSection = ca.spottedleaf.moonrise.common.util.WorldUtil.getMinSection((ServerLevel)(Object)this);
+         final ca.spottedleaf.moonrise.common.util.SimpleThreadUnsafeRandom simpleRandom = this.simpleRandom;
+         final boolean doubleTickFluids = !ca.spottedleaf.moonrise.common.PlatformHooks.get().configFixMC224294();
++        final int grassRate = this.paperConfig().tickRates.grassSpread; // Pulse - Early grass spread gate
+ 
+         final ChunkPos cpos = chunk.getPos();
+         final int offsetX = cpos.x << 4;
+@@ -996,6 +997,17 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+                 final int location = (int)tickList.getRaw(index) & 0xFFFF;
+                 final BlockState state = states.get(location);
+ 
++                // Pulse start - Early grass spread gate
++                // Grass is the most common random-ticking block. Apply Paper's grass-spread tick rate here, before
++                // allocating a BlockPos and dispatching, instead of inside GrassBlock.randomTick (same formula).
++                if (grassRate != 1 && state.is(Blocks.GRASS_BLOCK)) {
++                    final int bx = (location & 15) | offsetX, by = ((location >>> (4 + 4)) & 15) | offsetY, bz = ((location >>> 4) & 15) | offsetZ;
++                    if (grassRate < 1 || (net.minecraft.server.MinecraftServer.currentTick + ((by + bz * 31) * 31 + bx)) % grassRate != 0) {
++                        continue;
++                    }
++                }
++                // Pulse end - Early grass spread gate
++
+                 // do not use a mutable pos, as some random tick implementations store the input without calling immutable()!
+                 final BlockPos pos = new BlockPos((location & 15) | offsetX, ((location >>> (4 + 4)) & 15) | offsetY, ((location >>> 4) & 15) | offsetZ);
+ 

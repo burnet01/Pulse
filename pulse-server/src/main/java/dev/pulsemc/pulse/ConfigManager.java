@@ -49,6 +49,7 @@ public class ConfigManager {
     public static int trackerUpdateInterval = 5;
 
     // Performance - Natural spawning
+    public static int spawnStateInterval = 4;
     public static int spawnChunkInterval = 4;
 
     // Compatibility
@@ -166,6 +167,10 @@ public class ConfigManager {
                     .get();
 
             // Performance - Natural spawning
+            spawnStateInterval = new Setting<>(config, "performance.spawning.state-refresh-interval", 4)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Spawn state refresh interval must be >= 1! Provided: %s")
+                    .get();
             spawnChunkInterval = new Setting<>(config, "performance.spawning.chunk-interval", 4)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Spawn chunk interval must be >= 1! Provided: %s")
@@ -383,6 +388,9 @@ public class ConfigManager {
                 # Mob caps are unchanged, so mob density converges to the same level, only refills slower.
                 # 1 = vanilla (every chunk, every tick).
                 chunk-interval: 4
+                # Recount all entities for mob caps once every this many ticks instead of every tick.
+                # Spawns in between still count against the caps. 1 = vanilla.
+                state-refresh-interval: 4
             
             # Compatibility & behavior
             compatibility:

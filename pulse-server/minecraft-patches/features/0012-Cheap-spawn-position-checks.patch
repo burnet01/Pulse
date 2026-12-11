@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:04:29 -0600
+Subject: [PATCH] Cheap spawn position checks
+
+Every natural spawn attempt allocated a Vec3 for the world spawn distance
+check and, for positions outside the spawning chunk, looked up the chunk
+holder and world border again. Use plain arithmetic, skip the lookup for the
+spawning chunk itself, and remember the last neighbour chunk answer for the
+current tick (spawn groups wander a few blocks per step).
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 2a649447df50b86c7f1a5ef7ab04dc278b8450ea..1f0f4cd0f39fd4137ba7f5304fe2a7b6d3d48a18 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2750,6 +2750,12 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         return i == -1 || this.chunkSource.chunkMap.anyPlayerCloseEnoughTo(pos, i);
+     }
+ 
++    // Pulse start - Cheap spawn position checks
++    public long pulse$spawnCheckKey = Long.MIN_VALUE;
++    public long pulse$spawnCheckTime = Long.MIN_VALUE;
++    public boolean pulse$spawnCheckResult;
++    // Pulse end - Cheap spawn position checks
++
+     public boolean canSpawnEntitiesInChunk(ChunkPos chunkPos) {
+         // Paper start - rewrite chunk system
+         final ca.spottedleaf.moonrise.patches.chunk_system.scheduling.NewChunkHolder chunkHolder = this.moonrise$getChunkTaskScheduler().chunkHolderManager.getChunkHolder(ca.spottedleaf.moonrise.common.util.CoordinateUtils.getChunkKey(chunkPos));
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index de59ec5040301ba0dbd8a5209c95bb6d8498cee2..3fd0b2f479ba7068c744ade4ffb86ec08bc0f98b 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -338,13 +338,31 @@ public final class NaturalSpawner {
+             return false;
+         } else {
+             LevelData.RespawnData respawnData = level.getRespawnData();
+-            if (respawnData.dimension() == level.dimension()
+-                && respawnData.pos().closerToCenterThan(new Vec3(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5), 24.0)) {
++            // Pulse start - Cheap spawn position checks
++            final BlockPos spawn = respawnData.pos();
++            final double sdx = spawn.getX() + 0.5 - (pos.getX() + 0.5), sdy = spawn.getY() + 0.5 - pos.getY(), sdz = spawn.getZ() + 0.5 - (pos.getZ() + 0.5);
++            if (respawnData.dimension() == level.dimension() && sdx * sdx + sdy * sdy + sdz * sdz < 24.0 * 24.0) {
+                 return false;
+             } else {
+-                ChunkPos chunkPos = new ChunkPos(pos);
+-                return Objects.equals(chunkPos, chunk.getPos()) || level.canSpawnEntitiesInChunk(chunkPos);
++                final int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
++                final ChunkPos own = chunk.getPos();
++                if (cx == own.x && cz == own.z) {
++                    return true;
++                }
++                // Spawn groups wander a few blocks per step, so consecutive attempts usually land in the same
++                // neighbour chunk: remember the last answer for this tick (chunk holder lookup + border check).
++                final long key = ChunkPos.asLong(cx, cz);
++                final long now = level.getGameTime();
++                if (level.pulse$spawnCheckKey == key && level.pulse$spawnCheckTime == now) {
++                    return level.pulse$spawnCheckResult;
++                }
++                final boolean result = level.canSpawnEntitiesInChunk(new ChunkPos(cx, cz));
++                level.pulse$spawnCheckKey = key;
++                level.pulse$spawnCheckTime = now;
++                level.pulse$spawnCheckResult = result;
++                return result;
+             }
++            // Pulse end - Cheap spawn position checks
+         }
+     }
+ 

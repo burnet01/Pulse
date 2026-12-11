@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:04:30 -0600
+Subject: [PATCH] Reuse natural spawn state
+
+Recounting every entity in the world for mob caps (biome lookup and
+per-player mob map update per entity) every tick is the largest fixed cost
+of natural spawning. Recount every performance.spawning.state-refresh-interval
+ticks (default 4, 1 = vanilla). Spawns in between are still added to the
+reused state and the per-player backoff, so caps are never exceeded.
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 210d6c9562380edfacaec89a75a0d508635cd455..4755325be40bffb9c41630cb71a9a3dcade6fe68 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -532,6 +532,15 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         int naturalSpawnChunkCount = this.distanceManager.getNaturalSpawnChunkCount();
+         // Paper start - Optional per player mob spawns
+         NaturalSpawner.SpawnState spawnState;
++        // Pulse start - Reuse natural spawn state
++        // Counting every entity in the world (biome lookup + per-player mob map update each) every tick is the
++        // largest fixed cost of spawning. Spawns made in between are still added to the reused state and to the
++        // per-player backoff counts, so reuse can only make spawning slightly more conservative, never exceed caps.
++        final int pulseStateInterval = dev.pulsemc.pulse.ConfigManager.spawnStateInterval;
++        if (pulseStateInterval > 1 && this.lastSpawnState != null && this.level.getGameTime() % pulseStateInterval != 0) {
++            spawnState = this.lastSpawnState;
++        } else
++        // Pulse end - Reuse natural spawn state
+         if ((this.spawnFriendlies || this.spawnEnemies) && this.level.paperConfig().entities.spawning.perPlayerMobSpawns) { // don't count mobs when animals and monsters are disabled
+             // re-set mob counts
+             for (ServerPlayer player : this.level.players) {
