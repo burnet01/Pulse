@@ -63,6 +63,7 @@ public class ConfigManager {
     public static boolean networkOutbox = true;
     public static int hubRefreshInterval = 20;
     public static boolean reuseOutboxBatches = true;
+    public static boolean reserveReusedOutboxCapacity = true;
     public static boolean fastBroadcast = true;
     public static boolean aggregateBroadcastMetrics = true;
     public static boolean fastLocalSoundBroadcast = true;
@@ -116,6 +117,7 @@ public class ConfigManager {
 
     // Performance - Entity tracker
     public static int trackerUpdateInterval = 5;
+    public static boolean narrowTrackerViewers = false;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
@@ -453,6 +455,9 @@ public class ConfigManager {
             reuseOutboxBatches = new Setting<>(config, "performance.network.reuse-outbox-batches", true)
                     .validateType(Boolean.class)
                     .get();
+            reserveReusedOutboxCapacity = new Setting<>(config, "performance.network.reserve-reused-outbox-capacity", true)
+                    .validateType(Boolean.class)
+                    .get();
             fastBroadcast = new Setting<>(config, "performance.network.fast-entity-broadcast", true)
                     .validateType(Boolean.class)
                     .get();
@@ -472,6 +477,9 @@ public class ConfigManager {
             trackerUpdateInterval = new Setting<>(config, "performance.tracker.update-interval", 5)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
+                    .get();
+            narrowTrackerViewers = new Setting<>(config, "performance.tracker.narrow-nearby-viewers", false)
+                    .validateType(Boolean.class)
                     .get();
             int pulseTrackerThreads = new Setting<>(config, "performance.tracker.threads", 0)
                     .validateType(Integer.class)
@@ -874,6 +882,8 @@ public class ConfigManager {
                 main-thread-outbox: true
                 # Reuse drained packet lists to reduce array allocations during entity broadcasts.
                 reuse-outbox-batches: true
+                # Reserve space using the previous batch size to avoid repeated growth on the next flush.
+                reserve-reused-outbox-capacity: true
                 # Entity movement/rotation/metadata updates sent to every viewer skip the generic per-packet checks
                 # (classified once per broadcast) and go straight into each viewer's outbox. Same packets, same order.
                 fast-entity-broadcast: true
@@ -899,6 +909,8 @@ public class ConfigManager {
                 # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
                 # 1 = vanilla (every tick).
                 update-interval: 5
+                # Use the smaller viewer list for entities whose tracking range fits inside it.
+                narrow-nearby-viewers: false
                 # When players move between chunks nearby (but the entity itself barely moved), re-check who can see
                 # the entity on a staggered tick at most this many ticks later instead of immediately. 1 = vanilla.
                 change-interval: 3

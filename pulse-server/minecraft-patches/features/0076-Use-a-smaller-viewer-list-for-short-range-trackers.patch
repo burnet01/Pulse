@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:16:47 -0600
+Subject: [PATCH] Use a smaller viewer list for short-range trackers
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 8efd1c2f4789bf5cee683094e04ce65cca4a73e6..ec47043cdee54ba7a02c9349bd4e9508830b04c0 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1799,20 +1799,27 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             this.pulse$lastFullZ = this.entity.getZ();
+             // Pulse end - Throttle stable entity tracker updates
+ 
+-            final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
+-
+-            for (int i = 0, len = players.size(); i < len; ++i) {
+-                final ServerPlayer player = playersRaw[i];
+-                this.updatePlayer(player);
++            // A horizontal range of at most three chunks fits completely in the smaller viewer map.
++            final boolean narrow = this.pulse$canUseLocalViewerList();
++            final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> candidates =
++                narrow ? chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_REALLY_SMALL) : players;
++            if (candidates != null) {
++                final ServerPlayer[] playersRaw = candidates.getRawDataUnchecked();
++                for (int i = 0, len = candidates.size(); i < len; ++i) {
++                    final ServerPlayer player = playersRaw[i];
++                    if (!narrow || players.contains(player)) {
++                        this.updatePlayer(player);
++                    }
++                }
+             }
+ 
+-            if (lastChunkUpdate != currChunkUpdate || lastTrackedChunk != chunk) {
+-                // need to purge any players possible not in the chunk list
++            if (narrow || lastChunkUpdate != currChunkUpdate || lastTrackedChunk != chunk) {
++                // Drop viewers who left the relevant candidate list.
+                 // Pulse start - Defer tracker list changes: only copy when something must be removed
+                 java.util.ArrayList<ServerPlayer> pulseRemove = null;
+                 for (final ServerPlayerConnection conn : this.seenBy) {
+                     final ServerPlayer player = conn.getPlayer();
+-                    if (!players.contains(player)) {
++                    if (!players.contains(player) || narrow && (candidates == null || !candidates.contains(player))) {
+                         if (pulseRemove == null) pulseRemove = new java.util.ArrayList<>();
+                         pulseRemove.add(player);
+                     }
+@@ -1826,6 +1833,15 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             }
+         }
+ 
++        private boolean pulse$canUseLocalViewerList() {
++            if (!dev.pulsemc.pulse.ConfigManager.narrowTrackerViewers
++                || io.papermc.paper.event.player.PlayerTrackEntityEvent.getHandlerList().getRegisteredListeners().length != 0) {
++                return false;
++            }
++            final int range = this.getEffectiveRange();
++            return range >= 0 && range <= ca.spottedleaf.moonrise.common.misc.NearbyPlayers.GENERAL_REALLY_SMALL_AREA_VIEW_DISTANCE_BLOCKS;
++        }
++
+         @Override
+         public final void moonrise$removeNonTickThreadPlayers() {
+             boolean foundToRemove = false;

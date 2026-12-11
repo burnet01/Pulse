@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:16:47 -0600
+Subject: [PATCH] Reserve room in reused packet outboxes
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 4eee2694fa6535f17df279c83357df0b3bea09ec..f0fffc157ad88d2fcd36715a381ecbf75d6b7b29 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -500,9 +500,16 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         }
+         final boolean reuse = dev.pulsemc.pulse.ConfigManager.reuseOutboxBatches;
+         final java.util.ArrayList<Object> spare = reuse ? this.pulse$spareOutbox.getAndSet(null) : null;
+-        final int capacity = Math.max(16, batch.size() + (batch.size() >> 1));
+-        this.pulse$outbox = spare != null ? spare
+-            : new java.util.ArrayList<>(reuse ? Math.min(PULSE_MAX_REUSABLE_BATCH, capacity) : capacity);
++        final int predicted = Math.max(16, batch.size() + (batch.size() >> 1));
++        final int capacity = reuse ? Math.min(PULSE_MAX_REUSABLE_BATCH, predicted) : predicted;
++        if (spare != null) {
++            if (dev.pulsemc.pulse.ConfigManager.reserveReusedOutboxCapacity) {
++                spare.ensureCapacity(capacity);
++            }
++            this.pulse$outbox = spare;
++        } else {
++            this.pulse$outbox = new java.util.ArrayList<>(capacity);
++        }
+         this.channel.eventLoop().execute(() -> {
+             try {
+                 for (int i = 0, len = batch.size(); i < len; ++i) {
