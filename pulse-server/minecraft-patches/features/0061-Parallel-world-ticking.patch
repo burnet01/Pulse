@@ -1,0 +1,856 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:34:04 -0600
+Subject: [PATCH] Parallel world ticking
+
+
+diff --git a/io/papermc/paper/entity/activation/ActivationRange.java b/io/papermc/paper/entity/activation/ActivationRange.java
+index ac9d8d5578dea34ca8393de178b4f8f084fe8323..75e7c81179f6b4d611d887c7df48052a64209f50 100644
+--- a/io/papermc/paper/entity/activation/ActivationRange.java
++++ b/io/papermc/paper/entity/activation/ActivationRange.java
+@@ -158,7 +158,7 @@ public final class ActivationRange {
+             if (!player.level().purpurConfig.idleTimeoutTickNearbyEntities && player.isAfk()) continue; // Purpur - AFK API
+ 
+             final int worldHeight = world.getHeight();
+-            ActivationRange.maxBB = player.getBoundingBox().inflate(maxRange, worldHeight, maxRange);
++            final AABB pulseMaxBB = player.getBoundingBox().inflate(maxRange, worldHeight, maxRange); // Pulse - Parallel world ticking: local, not a shared static
+             ActivationType.MISC.boundingBox = player.getBoundingBox().inflate(miscActivationRange, worldHeight, miscActivationRange);
+             ActivationType.RAIDER.boundingBox = player.getBoundingBox().inflate(raiderActivationRange, worldHeight, raiderActivationRange);
+             ActivationType.ANIMAL.boundingBox = player.getBoundingBox().inflate(animalActivationRange, worldHeight, animalActivationRange);
+@@ -167,7 +167,7 @@ public final class ActivationRange {
+             ActivationType.FLYING_MONSTER.boundingBox = player.getBoundingBox().inflate(flyingActivationRange, worldHeight, flyingActivationRange);
+             ActivationType.VILLAGER.boundingBox = player.getBoundingBox().inflate(villagerActivationRange, worldHeight, villagerActivationRange);
+ 
+-            final List<Entity> entities = world.getEntities((Entity) null, ActivationRange.maxBB, e -> true);
++            final List<Entity> entities = world.getEntities((Entity) null, pulseMaxBB, e -> true);
+             final boolean tickMarkers = world.paperConfig().entities.markers.tick;
+             for (final Entity entity : entities) {
+                 if (!tickMarkers && entity instanceof Marker) {
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 8364e6c441876959fb80b60cdac6a6322a72f6a9..dfc6ad07ab332d958581b7c78cf64d71000ae085 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -510,7 +510,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         if (this.channel.eventLoop().inEventLoop()) {
+             this.doSendPacket(packet, sendListener, flush);
+         // Pulse start - Main thread network outbox
+-        } else if (dev.pulsemc.pulse.ConfigManager.networkOutbox && io.papermc.paper.util.MCUtil.isMainThread()) {
++        } else if (dev.pulsemc.pulse.ConfigManager.networkOutbox && dev.pulsemc.pulse.ParallelWorlds.ownsOutbox(this.getPlayer())) { // Pulse - Parallel world ticking: main thread, or the player's world thread
+             this.pulse$outbox.add(sendListener == null ? packet : new PulseQueued(packet, sendListener));
+             if (flush) {
+                 this.pulse$drainOutbox(true);
+@@ -555,7 +555,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     public void flushChannel() {
+         if (this.isConnected()) {
+             // Pulse start - Main thread network outbox
+-            if (io.papermc.paper.util.MCUtil.isMainThread()) {
++            if (dev.pulsemc.pulse.ParallelWorlds.ownsOutbox(this.getPlayer())) { // Pulse - Parallel world ticking
+                 this.pulse$drainOutbox(true);
+                 return;
+             }
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 88cfc1c7939fe89cc1d950aff3c4b36d619d3cc6..7a430228eb84e3e0272ca97ea90c19320a882406 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -439,6 +439,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+ 
+     @Override
+     public final void moonrise$executeMidTickTasks() {
++        if (dev.pulsemc.pulse.ParallelWorlds.inParallelPhase()) return; // Pulse - Parallel world ticking: server-wide queues are main-thread only
+         final long startTime = System.nanoTime();
+         if ((startTime - this.lastMidTickExecute) <= CHUNK_TASK_QUEUE_BACKOFF_MIN_TIME || (startTime - this.lastMidTickExecuteFailure) <= TASK_EXECUTION_FAILURE_BACKOFF) {
+             // it's shown to be bad to constantly hit the queue (chunk loads slow to a crawl), even if no tasks are executed.
+@@ -1848,6 +1849,33 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         }
+ 
+         this.isIteratingOverLevels = true; // Paper - Throw exception on world create while being ticked
++        // Pulse start - Parallel world ticking
++        if (dev.pulsemc.pulse.ConfigManager.parallelWorldTicking && this.levels.size() > 1) {
++            final java.util.List<ServerLevel> pulseLevels = new java.util.ArrayList<>(this.levels.values());
++            boolean pulseSkipHopperEvents = org.bukkit.event.inventory.InventoryMoveItemEvent.getHandlerList().getRegisteredListeners().length == 0;
++            boolean pulseAllDisable = true;
++            for (final ServerLevel serverLevel : pulseLevels) {
++                serverLevel.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
++                serverLevel.hasEntityMoveEvent = io.papermc.paper.event.entity.EntityMoveEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - Add EntityMoveEvent
++                serverLevel.updateLagCompensationTick(); // Paper - lag compensation
++                serverLevel.hasRidableMoveEvent = org.purpurmc.purpur.event.entity.RidableMoveEvent.getHandlerList().getRegisteredListeners().length > 0; // Purpur - Ridables
++                pulseAllDisable &= serverLevel.paperConfig().hopper.disableMoveEvent;
++            }
++            // one shared static for all worlds: only skip hopper events if every world may skip them
++            net.minecraft.world.level.block.entity.HopperBlockEntity.skipHopperEvents = pulseSkipHopperEvents || pulseAllDisable; // Paper - Perf: Optimize Hoppers
++            profilerFiller.push("parallelWorlds");
++            try {
++                dev.pulsemc.pulse.ParallelWorlds.tickLevels(pulseLevels, hasTimeLeft);
++            } catch (Throwable throwable) {
++                CrashReport crashReport = CrashReport.forThrowable(throwable, "Exception ticking world (parallel)");
++                throw new ReportedException(crashReport);
++            }
++            profilerFiller.pop();
++            for (final ServerLevel serverLevel : pulseLevels) {
++                serverLevel.explosionDensityCache.clear(); // Paper - Optimize explosions
++            }
++        } else
++        // Pulse end - Parallel world ticking
+         for (ServerLevel serverLevel : this.getAllLevels()) {
+             serverLevel.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
+             serverLevel.hasEntityMoveEvent = io.papermc.paper.event.entity.EntityMoveEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - Add EntityMoveEvent
+@@ -1971,6 +1999,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     }
+ 
+     public void removeLevel(ServerLevel level) {
++        dev.pulsemc.pulse.ParallelWorlds.removeLevel(level); // Pulse - Parallel world ticking
+         Map<ResourceKey<Level>, ServerLevel> oldLevels = this.levels;
+         Map<ResourceKey<Level>, ServerLevel> newLevels = Maps.newLinkedHashMap(oldLevels);
+         newLevels.remove(level.dimension());
+diff --git a/net/minecraft/server/ServerScoreboard.java b/net/minecraft/server/ServerScoreboard.java
+index 04a62e5ab9c0d0b9b7959280b0e0ea3ff388c017..1f5336541f5ce998308704cbe81963ab7aeae69e 100644
+--- a/net/minecraft/server/ServerScoreboard.java
++++ b/net/minecraft/server/ServerScoreboard.java
+@@ -33,7 +33,7 @@ public class ServerScoreboard extends Scoreboard {
+         this.server = server;
+     }
+ 
+-    public void load(ScoreboardSaveData.Packed packed) {
++    public synchronized void load(ScoreboardSaveData.Packed packed) {
+         packed.objectives().forEach(packed1 -> this.loadObjective(packed1));
+         packed.scores().forEach(packedScore -> this.loadPlayerScore(packedScore));
+         packed.displaySlots().forEach((displaySlot, string) -> {
+@@ -48,7 +48,7 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     @Override
+-    protected void onScoreChanged(ScoreHolder scoreHolder, Objective objective, Score score) {
++    protected synchronized void onScoreChanged(ScoreHolder scoreHolder, Objective objective, Score score) {
+         super.onScoreChanged(scoreHolder, objective, score);
+         if (this.trackedObjectives.contains(objective)) {
+             this.broadcastAll( // CraftBukkit
+@@ -66,20 +66,20 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     @Override
+-    protected void onScoreLockChanged(ScoreHolder scoreHolder, Objective objective) {
++    protected synchronized void onScoreLockChanged(ScoreHolder scoreHolder, Objective objective) {
+         super.onScoreLockChanged(scoreHolder, objective);
+         this.setDirty();
+     }
+ 
+     @Override
+-    public void onPlayerRemoved(ScoreHolder scoreHolder) {
++    public synchronized void onPlayerRemoved(ScoreHolder scoreHolder) {
+         super.onPlayerRemoved(scoreHolder);
+         this.broadcastAll(new ClientboundResetScorePacket(scoreHolder.getScoreboardName(), null)); // CraftBukkit
+         this.setDirty();
+     }
+ 
+     @Override
+-    public void onPlayerScoreRemoved(ScoreHolder scoreHolder, Objective objective) {
++    public synchronized void onPlayerScoreRemoved(ScoreHolder scoreHolder, Objective objective) {
+         super.onPlayerScoreRemoved(scoreHolder, objective);
+         if (this.trackedObjectives.contains(objective)) {
+             this.broadcastAll(new ClientboundResetScorePacket(scoreHolder.getScoreboardName(), objective.getName())); // CraftBukkit
+@@ -89,7 +89,7 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     @Override
+-    public void setDisplayObjective(DisplaySlot slot, @Nullable Objective objective) {
++    public synchronized void setDisplayObjective(DisplaySlot slot, @Nullable Objective objective) {
+         Objective displayObjective = this.getDisplayObjective(slot);
+         super.setDisplayObjective(slot, objective);
+         if (displayObjective != objective && displayObjective != null) {
+@@ -112,7 +112,7 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     @Override
+-    public boolean addPlayerToTeam(String playerName, PlayerTeam team) {
++    public synchronized boolean addPlayerToTeam(String playerName, PlayerTeam team) {
+         if (super.addPlayerToTeam(playerName, team)) {
+             this.broadcastAll(ClientboundSetPlayerTeamPacket.createPlayerPacket(team, playerName, ClientboundSetPlayerTeamPacket.Action.ADD)); // CraftBukkit
+             this.updatePlayerWaypoint(playerName);
+@@ -124,7 +124,7 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     // Paper start - Multiple Entries with Scoreboards
+-    public boolean addPlayersToTeam(java.util.Collection<String> players, PlayerTeam team) {
++    public synchronized boolean addPlayersToTeam(java.util.Collection<String> players, PlayerTeam team) {
+         boolean anyAdded = false;
+         for (String playerName : players) {
+             if (super.addPlayerToTeam(playerName, team)) {
+@@ -143,7 +143,7 @@ public class ServerScoreboard extends Scoreboard {
+     // Paper end - Multiple Entries with Scoreboards
+ 
+     @Override
+-    public void removePlayerFromTeam(String playerName, PlayerTeam team) {
++    public synchronized void removePlayerFromTeam(String playerName, PlayerTeam team) {
+         super.removePlayerFromTeam(playerName, team);
+         this.broadcastAll(ClientboundSetPlayerTeamPacket.createPlayerPacket(team, playerName, ClientboundSetPlayerTeamPacket.Action.REMOVE)); // CraftBukkit
+         this.updatePlayerWaypoint(playerName);
+@@ -151,7 +151,7 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     // Paper start - Multiple Entries with Scoreboards
+-    public void removePlayersFromTeam(java.util.Collection<String> players, PlayerTeam team) {
++    public synchronized void removePlayersFromTeam(java.util.Collection<String> players, PlayerTeam team) {
+         for (String playerName : players) {
+             super.removePlayerFromTeam(playerName, team);
+         }
+@@ -162,13 +162,13 @@ public class ServerScoreboard extends Scoreboard {
+     // Paper end - Multiple Entries with Scoreboards
+ 
+     @Override
+-    public void onObjectiveAdded(Objective objective) {
++    public synchronized void onObjectiveAdded(Objective objective) {
+         super.onObjectiveAdded(objective);
+         this.setDirty();
+     }
+ 
+     @Override
+-    public void onObjectiveChanged(Objective objective) {
++    public synchronized void onObjectiveChanged(Objective objective) {
+         super.onObjectiveChanged(objective);
+         if (this.trackedObjectives.contains(objective)) {
+             this.broadcastAll(new ClientboundSetObjectivePacket(objective, ClientboundSetObjectivePacket.METHOD_CHANGE)); // CraftBukkit
+@@ -178,7 +178,7 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     @Override
+-    public void onObjectiveRemoved(Objective objective) {
++    public synchronized void onObjectiveRemoved(Objective objective) {
+         super.onObjectiveRemoved(objective);
+         if (this.trackedObjectives.contains(objective)) {
+             this.stopTrackingObjective(objective);
+@@ -188,14 +188,14 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     @Override
+-    public void onTeamAdded(PlayerTeam team) {
++    public synchronized void onTeamAdded(PlayerTeam team) {
+         super.onTeamAdded(team);
+         this.broadcastAll(ClientboundSetPlayerTeamPacket.createAddOrModifyPacket(team, true)); // CraftBukkit
+         this.setDirty();
+     }
+ 
+     @Override
+-    public void onTeamChanged(PlayerTeam team) {
++    public synchronized void onTeamChanged(PlayerTeam team) {
+         super.onTeamChanged(team);
+         this.broadcastAll(ClientboundSetPlayerTeamPacket.createAddOrModifyPacket(team, false)); // CraftBukkit
+         this.updateTeamWaypoints(team);
+@@ -203,25 +203,25 @@ public class ServerScoreboard extends Scoreboard {
+     }
+ 
+     @Override
+-    public void onTeamRemoved(PlayerTeam team) {
++    public synchronized void onTeamRemoved(PlayerTeam team) {
+         super.onTeamRemoved(team);
+         this.broadcastAll(ClientboundSetPlayerTeamPacket.createRemovePacket(team)); // CraftBukkit
+         this.updateTeamWaypoints(team);
+         this.setDirty();
+     }
+ 
+-    protected void setDirty() {
++    protected synchronized void setDirty() {
+         this.dirty = true;
+     }
+ 
+-    public void storeToSaveDataIfDirty(ScoreboardSaveData saveData) {
++    public synchronized void storeToSaveDataIfDirty(ScoreboardSaveData saveData) {
+         if (this.dirty) {
+             this.dirty = false;
+             saveData.setData(this.store());
+         }
+     }
+ 
+-    public List<Packet<?>> getStartTrackingPackets(Objective objective) {
++    public synchronized List<Packet<?>> getStartTrackingPackets(Objective objective) {
+         List<Packet<?>> list = Lists.newArrayList();
+         list.add(new ClientboundSetObjectivePacket(objective, ClientboundSetObjectivePacket.METHOD_ADD));
+ 
+@@ -246,7 +246,7 @@ public class ServerScoreboard extends Scoreboard {
+         return list;
+     }
+ 
+-    public void startTrackingObjective(Objective objective) {
++    public synchronized void startTrackingObjective(Objective objective) {
+         List<Packet<?>> startTrackingPackets = this.getStartTrackingPackets(objective);
+ 
+         for (ServerPlayer serverPlayer : this.server.getPlayerList().getPlayers()) {
+@@ -259,7 +259,7 @@ public class ServerScoreboard extends Scoreboard {
+         this.trackedObjectives.add(objective);
+     }
+ 
+-    public List<Packet<?>> getStopTrackingPackets(Objective objective) {
++    public synchronized List<Packet<?>> getStopTrackingPackets(Objective objective) {
+         List<Packet<?>> list = Lists.newArrayList();
+         list.add(new ClientboundSetObjectivePacket(objective, ClientboundSetObjectivePacket.METHOD_REMOVE));
+ 
+@@ -272,7 +272,7 @@ public class ServerScoreboard extends Scoreboard {
+         return list;
+     }
+ 
+-    public void stopTrackingObjective(Objective objective) {
++    public synchronized void stopTrackingObjective(Objective objective) {
+         List<Packet<?>> stopTrackingPackets = this.getStopTrackingPackets(objective);
+ 
+         for (ServerPlayer serverPlayer : this.server.getPlayerList().getPlayers()) {
+@@ -285,7 +285,7 @@ public class ServerScoreboard extends Scoreboard {
+         this.trackedObjectives.remove(objective);
+     }
+ 
+-    public int getObjectiveDisplaySlotCount(Objective objective) {
++    public synchronized int getObjectiveDisplaySlotCount(Objective objective) {
+         int i = 0;
+ 
+         for (DisplaySlot displaySlot : DisplaySlot.values()) {
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 6ecab4cd287db879a6efcce01697871b781cda5c..7f13122b90cab02a0d93f53666d3eb29d319e00e 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1249,7 +1249,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+     private boolean pulse$parallelScan(final Entity[] entities, final int len) {
+         final int threads = dev.pulsemc.pulse.ConfigManager.trackerThreads;
+-        if (threads <= 1 || len < 128 || !dev.pulsemc.pulse.ConfigManager.cheapEntityChecks) {
++        if (threads <= 1 || len < 128 || !dev.pulsemc.pulse.ConfigManager.cheapEntityChecks || dev.pulsemc.pulse.ParallelWorlds.inParallelPhase()) { // Pulse - Parallel world ticking: the scan pool is shared
+             return false;
+         }
+         if (pulseTrackerPool == null || pulseTrackerPoolSize != threads) {
+@@ -1454,7 +1454,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+     // Pulse start - Tracker seen bits
+     private static final long[] PULSE_NO_BITS = new long[0];
+-    static ServerPlayer[] PULSE_SLOT_OWNERS = new ServerPlayer[128];
++    static volatile ServerPlayer[] PULSE_SLOT_OWNERS = new ServerPlayer[128]; // Pulse - Parallel world ticking: volatile
+     private static final it.unimi.dsi.fastutil.ints.IntArrayList PULSE_FREE_SLOTS = new it.unimi.dsi.fastutil.ints.IntArrayList();
+     private static int pulseNextSlot;
+ 
+@@ -1463,6 +1463,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
+             return slot;
+         }
++        synchronized (PULSE_SLOT_LOCK) { // Pulse - Parallel world ticking: worlds may allocate at the same time
++        slot = player.pulse$trackerSlot;
++        if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
++            return slot;
++        }
+         slot = PULSE_FREE_SLOTS.isEmpty() ? pulseNextSlot++ : PULSE_FREE_SLOTS.popInt();
+         if (slot >= PULSE_SLOT_OWNERS.length) {
+             PULSE_SLOT_OWNERS = java.util.Arrays.copyOf(PULSE_SLOT_OWNERS, PULSE_SLOT_OWNERS.length * 2);
+@@ -1470,16 +1475,21 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         PULSE_SLOT_OWNERS[slot] = player;
+         player.pulse$trackerSlot = slot;
+         return slot;
++        }
+     }
+ 
++    private static final Object PULSE_SLOT_LOCK = new Object(); // Pulse - Parallel world ticking
++
+     // Called once the player has been removed from every tracker (disconnect).
+     public static void pulse$releaseSlot(final ServerPlayer player) {
++        synchronized (PULSE_SLOT_LOCK) { // Pulse - Parallel world ticking
+         final int slot = player.pulse$trackerSlot;
+         if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
+             PULSE_SLOT_OWNERS[slot] = null;
+             PULSE_FREE_SLOTS.add(slot);
+         }
+         player.pulse$trackerSlot = -1;
++        }
+     }
+     // Pulse end - Tracker seen bits
+ 
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index b19592269ec4b02a8b96883f02ce6dce6676d0b3..8d0239b35bf44708c083577869219647db4619f8 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2764,6 +2764,8 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         return i == -1 || this.chunkSource.chunkMap.anyPlayerCloseEnoughTo(pos, i);
+     }
+ 
++    public volatile Thread pulse$tickThread; // Pulse - Parallel world ticking: the thread ticking this world in the parallel phase
++
+     // Pulse start - TNT merging
+     // Cannons fire dozens to hundreds of TNT that end up in exactly the same state. After entities tick, identical
+     // TNT (position, motion, fuse, power, block, portal flag) is merged into one entity that explodes once per merged
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 25026bb3e75730a538630e52ccec239a014e583c..0eab4f839a81f796781820a47aa0fe66bdbc005b 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -1578,6 +1578,13 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+     @Override
+     public @Nullable ServerPlayer teleport(TeleportTransition teleportTransition) {
++        // Pulse start - Parallel world ticking: moving to another world waits until all worlds finished ticking
++        if (dev.pulsemc.pulse.ParallelWorlds.mustDefer(this.level(), teleportTransition.newLevel())) {
++            final TeleportTransition pulseTransition = teleportTransition;
++            dev.pulsemc.pulse.ParallelWorlds.defer(() -> this.teleport(pulseTransition));
++            return null;
++        }
++        // Pulse end - Parallel world ticking
+         if (this.isSleeping()) return null; // CraftBukkit - SPIGOT-3154
+         if (this.isRemoved()) {
+             return null;
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index d4c849177350dc71f4ffd8a3d905d37a72976b6d..428b59ab8fc92a9a4e4f09388c3b444e9f0f8b27 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -4114,6 +4114,15 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+     }
+ 
+     public @Nullable Entity teleport(TeleportTransition teleportTransition) {
++        // Pulse start - Parallel world ticking: moving to another world waits until all worlds finished ticking
++        if (dev.pulsemc.pulse.ParallelWorlds.mustDefer(this.level(), teleportTransition.newLevel())) {
++            final TeleportTransition pulseTransition = teleportTransition;
++            dev.pulsemc.pulse.ParallelWorlds.defer(() -> {
++                if (!this.isRemoved()) this.teleport(pulseTransition);
++            });
++            return null;
++        }
++        // Pulse end - Parallel world ticking
+         // Paper start - Fix item duplication and teleport issues
+         if ((!this.isAlive() || !this.valid) && (teleportTransition.newLevel() != this.level)) {
+             LOGGER.warn("Illegal Entity Teleport {} to {}:{}", this, teleportTransition.newLevel(), teleportTransition.position(), new Throwable());
+diff --git a/net/minecraft/world/level/block/RedStoneWireBlock.java b/net/minecraft/world/level/block/RedStoneWireBlock.java
+index 6d98bc37d88459d1e0a171b52bbff5810d775c38..d816dec2051e9035c164f12c7afc538d3e3ed43b 100644
+--- a/net/minecraft/world/level/block/RedStoneWireBlock.java
++++ b/net/minecraft/world/level/block/RedStoneWireBlock.java
+@@ -65,6 +65,13 @@ public class RedStoneWireBlock extends Block {
+     private final BlockState crossState;
+     private final RedstoneWireEvaluator evaluator = new DefaultRedstoneWireEvaluator(this);
+     public boolean shouldSignal = true;
++    // Pulse start - Parallel world ticking: the wire block is shared by every world, so the flag is per thread then
++    private static final ThreadLocal<boolean[]> PULSE_NO_SIGNAL = ThreadLocal.withInitial(() -> new boolean[1]);
++
++    private boolean pulse$signals() {
++        return dev.pulsemc.pulse.ConfigManager.parallelWorldTicking ? !PULSE_NO_SIGNAL.get()[0] : this.shouldSignal;
++    }
++    // Pulse end - Parallel world ticking
+ 
+     @Override
+     public MapCodec<RedStoneWireBlock> codec() {
+@@ -327,6 +334,17 @@ public class RedStoneWireBlock extends Block {
+     }
+ 
+     public int getBlockSignal(Level level, BlockPos pos) {
++        // Pulse start - Parallel world ticking
++        if (dev.pulsemc.pulse.ConfigManager.parallelWorldTicking) {
++            final boolean[] noSignal = PULSE_NO_SIGNAL.get();
++            noSignal[0] = true;
++            try {
++                return level.getBestNeighborSignal(pos);
++            } finally {
++                noSignal[0] = false;
++            }
++        }
++        // Pulse end - Parallel world ticking
+         this.shouldSignal = false;
+         int bestNeighborSignal = level.getBestNeighborSignal(pos);
+         this.shouldSignal = true;
+@@ -421,12 +439,12 @@ public class RedStoneWireBlock extends Block {
+ 
+     @Override
+     protected int getDirectSignal(BlockState state, BlockGetter level, BlockPos pos, Direction side) {
+-        return !this.shouldSignal ? 0 : state.getSignal(level, pos, side);
++        return !this.pulse$signals() ? 0 : state.getSignal(level, pos, side); // Pulse - Parallel world ticking
+     }
+ 
+     @Override
+     protected int getSignal(BlockState state, BlockGetter level, BlockPos pos, Direction side) {
+-        if (this.shouldSignal && side != Direction.DOWN) {
++        if (this.pulse$signals() && side != Direction.DOWN) { // Pulse - Parallel world ticking
+             int powerValue = state.getValue(POWER);
+             if (powerValue == 0) {
+                 return 0;
+@@ -458,7 +476,7 @@ public class RedStoneWireBlock extends Block {
+ 
+     @Override
+     protected boolean isSignalSource(BlockState state) {
+-        return this.shouldSignal;
++        return this.pulse$signals(); // Pulse - Parallel world ticking
+     }
+ 
+     public static int getColorForPower(int power) {
+diff --git a/net/minecraft/world/level/block/entity/BlockEntity.java b/net/minecraft/world/level/block/entity/BlockEntity.java
+index eb91564136f22484e53dcac4be55d3e2f0495171..13693073957d4a165b453e5a502aaafcd71901ef 100644
+--- a/net/minecraft/world/level/block/entity/BlockEntity.java
++++ b/net/minecraft/world/level/block/entity/BlockEntity.java
+@@ -38,6 +38,21 @@ import org.slf4j.Logger;
+ 
+ public abstract class BlockEntity implements DebugValueSource {
+     static boolean ignoreBlockEntityUpdates; // Paper - Perf: Optimize Hoppers
++    // Pulse start - Parallel world ticking: the hopper flag is per thread when worlds tick in parallel
++    private static final ThreadLocal<boolean[]> PULSE_IGNORE_UPDATES = ThreadLocal.withInitial(() -> new boolean[1]);
++
++    static void pulse$setIgnoreUpdates(final boolean value) {
++        if (dev.pulsemc.pulse.ConfigManager.parallelWorldTicking) {
++            PULSE_IGNORE_UPDATES.get()[0] = value;
++        } else {
++            ignoreBlockEntityUpdates = value;
++        }
++    }
++
++    static boolean pulse$ignoreUpdates() {
++        return dev.pulsemc.pulse.ConfigManager.parallelWorldTicking ? PULSE_IGNORE_UPDATES.get()[0] : ignoreBlockEntityUpdates;
++    }
++    // Pulse end - Parallel world ticking
+     // CraftBukkit start - data containers
+     private static final org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry DATA_TYPE_REGISTRY = new org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry();
+     public final org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer persistentDataContainer;
+@@ -244,7 +259,7 @@ public abstract class BlockEntity implements DebugValueSource {
+     public void setChanged() {
+         this.pulse$sleeping = false; // Pulse - Sleep idle block entities
+         if (this.level != null) {
+-            if (ignoreBlockEntityUpdates) return; // Paper - Perf: Optimize Hoppers
++            if (pulse$ignoreUpdates()) return; // Paper - Perf: Optimize Hoppers // Pulse - Parallel world ticking
+             setChanged(this.level, this.worldPosition, this.blockState);
+         }
+     }
+diff --git a/net/minecraft/world/level/block/entity/HopperBlockEntity.java b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
+index 12f8105d6b12c5d63cb6e5e79435c7fd22655475..68bfecac5337d0076392a7406808018da1556164 100644
+--- a/net/minecraft/world/level/block/entity/HopperBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
+@@ -294,9 +294,9 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+                 origItemStack.setCount(originalItemCount - movedItemCount + remainingItemCount);
+             }
+ 
+-            ignoreBlockEntityUpdates = true;
++            pulse$setIgnoreUpdates(true); // Pulse - Parallel world ticking
+             container.setItem(i, origItemStack);
+-            ignoreBlockEntityUpdates = false;
++            pulse$setIgnoreUpdates(false); // Pulse - Parallel world ticking
+             container.setChanged();
+             return true;
+         }
+@@ -683,9 +683,9 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+                     stack = stack.split(destination.getMaxStackSize());
+                 }
+                 // Spigot end
+-                ignoreBlockEntityUpdates = true; // Paper - Perf: Optimize Hoppers
++                pulse$setIgnoreUpdates(true); // Paper - Perf: Optimize Hoppers // Pulse - Parallel world ticking
+                 destination.setItem(slot, stack);
+-                ignoreBlockEntityUpdates = false; // Paper - Perf: Optimize Hoppers
++                pulse$setIgnoreUpdates(false); // Paper - Perf: Optimize Hoppers // Pulse - Parallel world ticking
+                 stack = leftover; // Paper - Make hoppers respect inventory max stack size
+                 flag = true;
+             } else if (canMergeItems(item, stack)) {
+diff --git a/net/minecraft/world/level/saveddata/maps/MapIndex.java b/net/minecraft/world/level/saveddata/maps/MapIndex.java
+index 06025d79cc2297119b22224d777aca79f9d3d9c1..637145983e0dae0f29e64cdd1ae1bc63e80ceef6 100644
+--- a/net/minecraft/world/level/saveddata/maps/MapIndex.java
++++ b/net/minecraft/world/level/saveddata/maps/MapIndex.java
+@@ -22,7 +22,7 @@ public class MapIndex extends SavedData {
+         this.lastMapId = lastMapId;
+     }
+ 
+-    public MapId getNextMapId() {
++    public synchronized MapId getNextMapId() { // Pulse - Parallel world ticking
+         MapId mapId = new MapId(++this.lastMapId);
+         this.setDirty();
+         return mapId;
+diff --git a/net/minecraft/world/level/storage/DimensionDataStorage.java b/net/minecraft/world/level/storage/DimensionDataStorage.java
+index b932e6236975fd4a755bdbf4b7a958599383f3f8..b2abb3bb3f1a1a53743f47c9b81cfa378621341f 100644
+--- a/net/minecraft/world/level/storage/DimensionDataStorage.java
++++ b/net/minecraft/world/level/storage/DimensionDataStorage.java
+@@ -54,7 +54,7 @@ public class DimensionDataStorage implements AutoCloseable {
+         return this.dataFolder.resolve(filename + ".dat");
+     }
+ 
+-    public <T extends SavedData> T computeIfAbsent(SavedDataType<T> type) {
++    public synchronized <T extends SavedData> T computeIfAbsent(SavedDataType<T> type) {
+         T savedData = this.get(type);
+         if (savedData != null) {
+             return savedData;
+@@ -65,7 +65,7 @@ public class DimensionDataStorage implements AutoCloseable {
+         }
+     }
+ 
+-    public <T extends SavedData> @Nullable T get(SavedDataType<T> type) {
++    public synchronized <T extends SavedData> @Nullable T get(SavedDataType<T> type) {
+         Optional<SavedData> optional = this.cache.get(type);
+         if (optional == null) {
+             optional = Optional.ofNullable(this.readSavedData(type));
+@@ -93,7 +93,7 @@ public class DimensionDataStorage implements AutoCloseable {
+         return null;
+     }
+ 
+-    public <T extends SavedData> void set(SavedDataType<T> type, T value) {
++    public synchronized <T extends SavedData> void set(SavedDataType<T> type, T value) {
+         this.cache.put(type, Optional.of(value));
+         value.setDirty();
+     }
+diff --git a/net/minecraft/world/scores/Scoreboard.java b/net/minecraft/world/scores/Scoreboard.java
+index 8ac6138dbf9299a0253599a57f85138fc7c80bd2..255285dc1c91a09cd7105b419e99d9b088ea255a 100644
+--- a/net/minecraft/world/scores/Scoreboard.java
++++ b/net/minecraft/world/scores/Scoreboard.java
+@@ -37,11 +37,11 @@ public class Scoreboard {
+     private final Object2ObjectMap<String, PlayerTeam> teamsByName = new Object2ObjectOpenHashMap<>();
+     private final Object2ObjectMap<String, PlayerTeam> teamsByPlayer = new Object2ObjectOpenHashMap<>();
+ 
+-    public @Nullable Objective getObjective(@Nullable String name) {
++    public synchronized @Nullable Objective getObjective(@Nullable String name) {
+         return this.objectivesByName.get(name);
+     }
+ 
+-    public Objective addObjective(
++    public synchronized Objective addObjective(
+         String name,
+         ObjectiveCriteria criteria,
+         Component displayName,
+@@ -60,7 +60,7 @@ public class Scoreboard {
+         }
+     }
+ 
+-    public final void forAllObjectives(ObjectiveCriteria criteria, ScoreHolder scoreHolder, Consumer<ScoreAccess> action) {
++    public final synchronized void forAllObjectives(ObjectiveCriteria criteria, ScoreHolder scoreHolder, Consumer<ScoreAccess> action) {
+         this.objectivesByCriteria
+             .getOrDefault(criteria, Collections.emptyList())
+             .forEach(objective -> action.accept(this.getOrCreatePlayerScore(scoreHolder, objective, true)));
+@@ -70,11 +70,11 @@ public class Scoreboard {
+         return this.playerScores.computeIfAbsent(playerName, string -> new PlayerScores());
+     }
+ 
+-    public ScoreAccess getOrCreatePlayerScore(ScoreHolder scoreHolder, Objective objective) {
++    public synchronized ScoreAccess getOrCreatePlayerScore(ScoreHolder scoreHolder, Objective objective) {
+         return this.getOrCreatePlayerScore(scoreHolder, objective, false);
+     }
+ 
+-    public ScoreAccess getOrCreatePlayerScore(final ScoreHolder scoreHolder, final Objective objective, boolean readOnly) {
++    public synchronized ScoreAccess getOrCreatePlayerScore(final ScoreHolder scoreHolder, final Objective objective, boolean readOnly) {
+         final boolean flag = readOnly || !objective.getCriteria().isReadOnly();
+         PlayerScores playerInfo = this.getOrCreatePlayerInfo(scoreHolder.getScoreboardName());
+         final MutableBoolean mutableBoolean = new MutableBoolean();
+@@ -160,12 +160,12 @@ public class Scoreboard {
+         };
+     }
+ 
+-    public @Nullable ReadOnlyScoreInfo getPlayerScoreInfo(ScoreHolder scoreHolder, Objective objective) {
++    public synchronized @Nullable ReadOnlyScoreInfo getPlayerScoreInfo(ScoreHolder scoreHolder, Objective objective) {
+         PlayerScores playerScores = this.playerScores.get(scoreHolder.getScoreboardName());
+         return playerScores != null ? playerScores.get(objective) : null;
+     }
+ 
+-    public Collection<PlayerScoreEntry> listPlayerScores(Objective objective) {
++    public synchronized Collection<PlayerScoreEntry> listPlayerScores(Objective objective) {
+         List<PlayerScoreEntry> list = new ArrayList<>();
+         this.playerScores.forEach((string, playerScores) -> {
+             Score score = playerScores.get(objective);
+@@ -176,26 +176,26 @@ public class Scoreboard {
+         return list;
+     }
+ 
+-    public Collection<Objective> getObjectives() {
++    public synchronized Collection<Objective> getObjectives() {
+         return this.objectivesByName.values();
+     }
+ 
+-    public Collection<String> getObjectiveNames() {
++    public synchronized Collection<String> getObjectiveNames() {
+         return this.objectivesByName.keySet();
+     }
+ 
+-    public Collection<ScoreHolder> getTrackedPlayers() {
++    public synchronized Collection<ScoreHolder> getTrackedPlayers() {
+         return this.playerScores.keySet().stream().map(ScoreHolder::forNameOnly).toList();
+     }
+ 
+-    public void resetAllPlayerScores(ScoreHolder scoreHolder) {
++    public synchronized void resetAllPlayerScores(ScoreHolder scoreHolder) {
+         PlayerScores playerScores = this.playerScores.remove(scoreHolder.getScoreboardName());
+         if (playerScores != null) {
+             this.onPlayerRemoved(scoreHolder);
+         }
+     }
+ 
+-    public void resetSinglePlayerScore(ScoreHolder scoreHolder, Objective objective) {
++    public synchronized void resetSinglePlayerScore(ScoreHolder scoreHolder, Objective objective) {
+         PlayerScores playerScores = this.playerScores.get(scoreHolder.getScoreboardName());
+         if (playerScores != null) {
+             boolean flag = playerScores.remove(objective);
+@@ -210,12 +210,12 @@ public class Scoreboard {
+         }
+     }
+ 
+-    public Object2IntMap<Objective> listPlayerScores(ScoreHolder scoreHolder) {
++    public synchronized Object2IntMap<Objective> listPlayerScores(ScoreHolder scoreHolder) {
+         PlayerScores playerScores = this.playerScores.get(scoreHolder.getScoreboardName());
+         return playerScores != null ? playerScores.listScores() : Object2IntMaps.emptyMap();
+     }
+ 
+-    public void removeObjective(Objective objective) {
++    public synchronized void removeObjective(Objective objective) {
+         this.objectivesByName.remove(objective.getName());
+ 
+         for (DisplaySlot displaySlot : DisplaySlot.values()) {
+@@ -236,19 +236,19 @@ public class Scoreboard {
+         this.onObjectiveRemoved(objective);
+     }
+ 
+-    public void setDisplayObjective(DisplaySlot slot, @Nullable Objective objective) {
++    public synchronized void setDisplayObjective(DisplaySlot slot, @Nullable Objective objective) {
+         this.displayObjectives.put(slot, objective);
+     }
+ 
+-    public @Nullable Objective getDisplayObjective(DisplaySlot slot) {
++    public synchronized @Nullable Objective getDisplayObjective(DisplaySlot slot) {
+         return this.displayObjectives.get(slot);
+     }
+ 
+-    public @Nullable PlayerTeam getPlayerTeam(String name) {
++    public synchronized @Nullable PlayerTeam getPlayerTeam(String name) {
+         return this.teamsByName.get(name);
+     }
+ 
+-    public PlayerTeam addPlayerTeam(String name) {
++    public synchronized PlayerTeam addPlayerTeam(String name) {
+         PlayerTeam playerTeam = this.getPlayerTeam(name);
+         if (playerTeam != null) {
+             LOGGER.warn("Requested creation of existing team '{}'", name);
+@@ -261,7 +261,7 @@ public class Scoreboard {
+         }
+     }
+ 
+-    public void removePlayerTeam(PlayerTeam team) {
++    public synchronized void removePlayerTeam(PlayerTeam team) {
+         this.teamsByName.remove(team.getName());
+ 
+         for (String string : team.getPlayers()) {
+@@ -271,7 +271,7 @@ public class Scoreboard {
+         this.onTeamRemoved(team);
+     }
+ 
+-    public boolean addPlayerToTeam(String playerName, PlayerTeam team) {
++    public synchronized boolean addPlayerToTeam(String playerName, PlayerTeam team) {
+         if (this.getPlayersTeam(playerName) != null) {
+             this.removePlayerFromTeam(playerName);
+         }
+@@ -280,7 +280,7 @@ public class Scoreboard {
+         return team.getPlayers().add(playerName);
+     }
+ 
+-    public boolean removePlayerFromTeam(String playerName) {
++    public synchronized boolean removePlayerFromTeam(String playerName) {
+         PlayerTeam playersTeam = this.getPlayersTeam(playerName);
+         if (playersTeam != null) {
+             this.removePlayerFromTeam(playerName, playersTeam);
+@@ -290,7 +290,7 @@ public class Scoreboard {
+         }
+     }
+ 
+-    public void removePlayerFromTeam(String playerName, PlayerTeam team) {
++    public synchronized void removePlayerFromTeam(String playerName, PlayerTeam team) {
+         if (this.getPlayersTeam(playerName) != team) {
+             throw new IllegalStateException("Player is either on another team or not on any team. Cannot remove from team '" + team.getName() + "'.");
+         } else {
+@@ -299,56 +299,56 @@ public class Scoreboard {
+         }
+     }
+ 
+-    public Collection<String> getTeamNames() {
++    public synchronized Collection<String> getTeamNames() {
+         return this.teamsByName.keySet();
+     }
+ 
+-    public Collection<PlayerTeam> getPlayerTeams() {
++    public synchronized Collection<PlayerTeam> getPlayerTeams() {
+         return this.teamsByName.values();
+     }
+ 
+-    public @Nullable PlayerTeam getPlayersTeam(String playerName) {
++    public synchronized @Nullable PlayerTeam getPlayersTeam(String playerName) {
+         return this.teamsByPlayer.get(playerName);
+     }
+ 
+-    public void onObjectiveAdded(Objective objective) {
++    public synchronized void onObjectiveAdded(Objective objective) {
+     }
+ 
+-    public void onObjectiveChanged(Objective objective) {
++    public synchronized void onObjectiveChanged(Objective objective) {
+     }
+ 
+-    public void onObjectiveRemoved(Objective objective) {
++    public synchronized void onObjectiveRemoved(Objective objective) {
+     }
+ 
+-    protected void onScoreChanged(ScoreHolder scoreHolder, Objective objective, Score score) {
++    protected synchronized void onScoreChanged(ScoreHolder scoreHolder, Objective objective, Score score) {
+     }
+ 
+-    protected void onScoreLockChanged(ScoreHolder scoreHolder, Objective objective) {
++    protected synchronized void onScoreLockChanged(ScoreHolder scoreHolder, Objective objective) {
+     }
+ 
+-    public void onPlayerRemoved(ScoreHolder scoreHolder) {
++    public synchronized void onPlayerRemoved(ScoreHolder scoreHolder) {
+     }
+ 
+-    public void onPlayerScoreRemoved(ScoreHolder scoreHolder, Objective objective) {
++    public synchronized void onPlayerScoreRemoved(ScoreHolder scoreHolder, Objective objective) {
+     }
+ 
+-    public void onTeamAdded(PlayerTeam team) {
++    public synchronized void onTeamAdded(PlayerTeam team) {
+     }
+ 
+-    public void onTeamChanged(PlayerTeam team) {
++    public synchronized void onTeamChanged(PlayerTeam team) {
+     }
+ 
+-    public void onTeamRemoved(PlayerTeam team) {
++    public synchronized void onTeamRemoved(PlayerTeam team) {
+     }
+ 
+-    public void entityRemoved(Entity entity) {
++    public synchronized void entityRemoved(Entity entity) {
+         if (!(entity instanceof Player) && !entity.isAlive()) {
+             this.resetAllPlayerScores(entity);
+             this.removePlayerFromTeam(entity.getScoreboardName());
+         }
+     }
+ 
+-    protected List<Scoreboard.PackedScore> packPlayerScores() {
++    protected synchronized List<Scoreboard.PackedScore> packPlayerScores() {
+         return this.playerScores
+             .entrySet()
+             .stream()
+@@ -365,7 +365,7 @@ public class Scoreboard {
+             .toList();
+     }
+ 
+-    protected void loadPlayerScore(Scoreboard.PackedScore score) {
++    protected synchronized void loadPlayerScore(Scoreboard.PackedScore score) {
+         Objective objective = this.getObjective(score.objective);
+         if (objective == null) {
+             LOGGER.error("Unknown objective {} for name {}, ignoring", score.objective, score.owner);
+@@ -374,11 +374,11 @@ public class Scoreboard {
+         }
+     }
+ 
+-    protected List<PlayerTeam.Packed> packPlayerTeams() {
++    protected synchronized List<PlayerTeam.Packed> packPlayerTeams() {
+         return this.getPlayerTeams().stream().filter(p -> io.papermc.paper.configuration.GlobalConfiguration.get().scoreboards.saveEmptyScoreboardTeams || !p.getPlayers().isEmpty()).map(PlayerTeam::pack).toList(); // Paper - Don't save empty scoreboard teams to scoreboard.dat
+     }
+ 
+-    protected void loadPlayerTeam(PlayerTeam.Packed packed) {
++    protected synchronized void loadPlayerTeam(PlayerTeam.Packed packed) {
+         PlayerTeam playerTeam = this.addPlayerTeam(packed.name());
+         packed.displayName().ifPresent(playerTeam::setDisplayName);
+         packed.color().ifPresent(playerTeam::setColor);
+@@ -395,17 +395,17 @@ public class Scoreboard {
+         }
+     }
+ 
+-    protected List<Objective.Packed> packObjectives() {
++    protected synchronized List<Objective.Packed> packObjectives() {
+         return this.getObjectives().stream().map(Objective::pack).toList();
+     }
+ 
+-    protected void loadObjective(Objective.Packed packed) {
++    protected synchronized void loadObjective(Objective.Packed packed) {
+         this.addObjective(
+             packed.name(), packed.criteria(), packed.displayName(), packed.renderType(), packed.displayAutoUpdate(), packed.numberFormat().orElse(null)
+         );
+     }
+ 
+-    protected Map<DisplaySlot, String> packDisplaySlots() {
++    protected synchronized Map<DisplaySlot, String> packDisplaySlots() {
+         Map<DisplaySlot, String> map = new EnumMap<>(DisplaySlot.class);
+ 
+         for (DisplaySlot displaySlot : DisplaySlot.values()) {

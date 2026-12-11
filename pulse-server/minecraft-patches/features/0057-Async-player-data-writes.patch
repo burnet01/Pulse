@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:19:39 -0600
+Subject: [PATCH] Async player data writes
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 03686abe7bdb76e0f0d4f2a7eca2357522f72b98..ca91e4c61e074a3c89c712614d39b239ab0853a7 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1042,6 +1042,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             LOGGER.info("Saving players");
+             this.playerList.saveAll();
+             this.playerList.removeAll(this.isRestarting); // Paper
++            net.minecraft.world.level.storage.PlayerDataStorage.pulse$flushWrites(); // Pulse - Async player data writes
+             try { Thread.sleep(100); } catch (InterruptedException ex) {} // CraftBukkit - SPIGOT-625 - give server at least a chance to send packets
+         }
+ 
+diff --git a/net/minecraft/world/level/storage/PlayerDataStorage.java b/net/minecraft/world/level/storage/PlayerDataStorage.java
+index b8ef50bc3d07890c9da2c98d5f009a3adc52f4b0..649514d59560a3099760f1de66dd24b86a0929c1 100644
+--- a/net/minecraft/world/level/storage/PlayerDataStorage.java
++++ b/net/minecraft/world/level/storage/PlayerDataStorage.java
+@@ -36,6 +36,12 @@ public class PlayerDataStorage {
+             TagValueOutput tagValueOutput = TagValueOutput.createWithContext(scopedCollector, player.registryAccess());
+             player.saveWithoutId(tagValueOutput);
+             Path path = this.playerDir.toPath();
++            // Pulse start - Async player data writes
++            if (dev.pulsemc.pulse.ConfigManager.asyncPlayerSaves) {
++                this.pulse$writeAsync(player.getUUID(), player.getStringUUID(), player.getPlainTextName(), tagValueOutput.buildResult(), path);
++                return;
++            }
++            // Pulse end - Async player data writes
+             Path path1 = Files.createTempFile(path, player.getStringUUID() + "-", ".dat");
+             CompoundTag compoundTag = tagValueOutput.buildResult();
+             NbtIo.writeCompressed(compoundTag, path1);
+@@ -90,7 +96,49 @@ public class PlayerDataStorage {
+         return Optional.empty();
+     }
+ 
++    // Pulse start - Async player data writes
++    // Player data is still captured on the main thread (consistent snapshot), but compressing and writing the file
++    // happens on one background writer, in order. Until a write finishes its data stays in PULSE_PENDING, and loads
++    // (a quick rejoin) use that copy instead of the file on disk. The server waits for all writes on shutdown.
++    private static final java.util.concurrent.ConcurrentHashMap<java.util.UUID, CompoundTag> PULSE_PENDING = new java.util.concurrent.ConcurrentHashMap<>();
++    private static final java.util.concurrent.ExecutorService PULSE_WRITER = java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
++        final Thread thread = new Thread(runnable, "Pulse Player Data Writer");
++        thread.setDaemon(true);
++        return thread;
++    });
++
++    private void pulse$writeAsync(final java.util.UUID uuid, final String uuidString, final String name, final CompoundTag tag, final Path dir) {
++        PULSE_PENDING.put(uuid, tag);
++        PULSE_WRITER.execute(() -> {
++            try {
++                final Path temp = Files.createTempFile(dir, uuidString + "-", ".dat");
++                NbtIo.writeCompressed(tag, temp);
++                Util.safeReplaceFile(dir.resolve(uuidString + ".dat"), temp, dir.resolve(uuidString + ".dat_old"));
++            } catch (final Exception exception) {
++                LOGGER.warn("Failed to save player data for {}", name, exception);
++            } finally {
++                PULSE_PENDING.remove(uuid, tag); // only if no newer save replaced it
++            }
++        });
++    }
++
++    /** Waits until every queued player data write is on disk. */
++    public static void pulse$flushWrites() {
++        try {
++            PULSE_WRITER.submit(() -> {}).get(60, java.util.concurrent.TimeUnit.SECONDS);
++        } catch (final Exception exception) {
++            LOGGER.warn("Timed out waiting for player data writes", exception);
++        }
++    }
++    // Pulse end - Async player data writes
++
+     public Optional<CompoundTag> load(NameAndId nameAndId) {
++        // Pulse start - Async player data writes: a save still being written is the newest data
++        final CompoundTag pulsePending = PULSE_PENDING.get(nameAndId.id());
++        if (pulsePending != null) {
++            return Optional.of(pulsePending.copy());
++        }
++        // Pulse end - Async player data writes
+         Optional<CompoundTag> optional = this.load(nameAndId, ".dat");
+         if (optional.isEmpty()) {
+             this.backup(nameAndId, ".dat");

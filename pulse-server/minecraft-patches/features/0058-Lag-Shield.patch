@@ -1,0 +1,19 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:20:15 -0600
+Subject: [PATCH] Lag Shield
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index ca91e4c61e074a3c89c712614d39b239ab0853a7..88cfc1c7939fe89cc1d950aff3c4b36d619d3cc6 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1799,7 +1799,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+     public final io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList entitySchedulerTickList = new io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList(); // Paper - optimise Folia entity scheduler
+ 
+     protected void tickChildren(BooleanSupplier hasTimeLeft) {
+-        if (this.tickCount % 20 == 0) { dev.pulsemc.pulse.Sotw.tick(); dev.pulsemc.pulse.MemoryReleaser.tick(); } // Pulse - SOTW, idle memory release
++        if (this.tickCount % 20 == 0) { dev.pulsemc.pulse.Sotw.tick(); dev.pulsemc.pulse.MemoryReleaser.tick(); dev.pulsemc.pulse.LagShield.tick(); } // Pulse - SOTW, idle memory release, Lag Shield
+         ProfilerFiller profilerFiller = Profiler.get();
+         this.getPlayerList().getPlayers().forEach(serverPlayer1 -> serverPlayer1.connection.suspendFlushing());
+         this.server.getScheduler().mainThreadHeartbeat(); // CraftBukkit

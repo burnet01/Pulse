@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:25:54 -0600
+Subject: [PATCH] Compact block entity tickers
+
+
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index 2cd44bc7f43e02721e2bc24656b33d5e7bd96b99..0f1df61c77cf743b81f556e6ca3b01d9af2e9a05 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -1455,23 +1455,46 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+         boolean runsNormally = this.tickRateManager().runsNormally();
+ 
+         int tickedEntities = 0; // Paper - rewrite chunk system
+-        var toRemove = new it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet<TickingBlockEntity>(); // Paper - Fix MC-117075; use removeAll
+-        toRemove.add(null); // Paper - Fix MC-117075
+-        for (this.tileTickPosition = 0; this.tileTickPosition < this.blockEntityTickers.size(); this.tileTickPosition++) { // Paper - Disable tick limiters
+-            TickingBlockEntity tickingBlockEntity = this.blockEntityTickers.get(this.tileTickPosition);
++        // Pulse start - Compact block entity tickers
++        // Paper collected removed tickers into a new hash set every tick and always ran removeAll (a hash lookup per
++        // ticker, every tick). Removed tickers are now dropped by compacting the list in the same pass, and the
++        // "should blocks tick here" chunk lookup is reused while consecutive tickers are in the same chunk.
++        final List<TickingBlockEntity> tickers = this.blockEntityTickers;
++        int write = 0;
++        long pulseLastChunk = Long.MIN_VALUE;
++        boolean pulseLastTicks = false;
++        for (this.tileTickPosition = 0; this.tileTickPosition < tickers.size(); this.tileTickPosition++) { // Paper - Disable tick limiters
++            TickingBlockEntity tickingBlockEntity = tickers.get(this.tileTickPosition);
+             // Spigot end
+-            if (tickingBlockEntity.isRemoved()) {
+-                toRemove.add(tickingBlockEntity); // Paper - Fix MC-117075; use removeAll
+-            } else if (runsNormally && this.shouldTickBlocksAt(tickingBlockEntity.getPos())) {
++            if (tickingBlockEntity == null || tickingBlockEntity.isRemoved()) {
++                continue; // dropped by the compaction
++            }
++            if (write != this.tileTickPosition) {
++                tickers.set(write, tickingBlockEntity);
++            }
++            ++write;
++            if (runsNormally) {
++                final BlockPos pos = tickingBlockEntity.getPos();
++                final long chunkKey = ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4);
++                if (chunkKey != pulseLastChunk) {
++                    pulseLastChunk = chunkKey;
++                    pulseLastTicks = this.shouldTickBlocksAt(pos);
++                }
++                if (pulseLastTicks) {
+                 tickingBlockEntity.tick();
+                 // Paper start - rewrite chunk system
+                 if ((++tickedEntities & 7) == 0) {
+                     ((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemLevel)(Level)(Object)this).moonrise$midTickTasks();
++                    pulseLastChunk = Long.MIN_VALUE; // mid-tick tasks can change chunk states
+                 }
+                 // Paper end - rewrite chunk system
++                }
+             }
+         }
+-        this.blockEntityTickers.removeAll(toRemove); // Paper - Fix MC-117075
++        if (write < tickers.size()) {
++            tickers.subList(write, tickers.size()).clear();
++        }
++        // Pulse end - Compact block entity tickers
+ 
+         this.tickingBlockEntities = false;
+         this.spigotConfig.currentPrimedTnt = 0; // Spigot

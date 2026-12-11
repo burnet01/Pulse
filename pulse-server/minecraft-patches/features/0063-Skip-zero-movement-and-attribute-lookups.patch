@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:45:28 -0600
+Subject: [PATCH] Skip zero movement and attribute lookups
+
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 428b59ab8fc92a9a4e4f09388c3b444e9f0f8b27..1279f21cfc5465d109efd279ad3b5166bdefb7f6 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -1172,6 +1172,22 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+         }
+         try {
+         // Paper end - detailed watchdog information
++        // Pulse start - Skip zero movement: nothing to collide, so only reset the collision state like vanilla would
++        if (type == MoverType.SELF && !this.noPhysics && dev.pulsemc.pulse.ConfigManager.skipZeroMovement
++            && movement.x == 0.0 && movement.y == 0.0 && movement.z == 0.0) {
++            final Vec3 pulseDelta = this.getDeltaMovement();
++            if (pulseDelta.x == 0.0 && pulseDelta.y == 0.0 && pulseDelta.z == 0.0 && !this.isRemoved()) {
++                this.horizontalCollision = false;
++                this.minorHorizontalCollision = false;
++                if (this.isLocalInstanceAuthoritative()) {
++                    this.verticalCollision = false;
++                    this.verticalCollisionBelow = false;
++                    this.setOnGroundWithMovement(false, false, Vec3.ZERO);
++                }
++                return;
++            }
++        }
++        // Pulse end - Skip zero movement
+         if (this.noPhysics) {
+             this.setPos(this.getX() + movement.x, this.getY() + movement.y, this.getZ() + movement.z);
+             this.horizontalCollision = false;
+diff --git a/net/minecraft/world/entity/ai/attributes/AttributeMap.java b/net/minecraft/world/entity/ai/attributes/AttributeMap.java
+index fd26471047cc5bef28ee9ddba4a8542deef889cc..934ced0ee8627d82b171decd3b6918fabc8d0d4c 100644
+--- a/net/minecraft/world/entity/ai/attributes/AttributeMap.java
++++ b/net/minecraft/world/entity/ai/attributes/AttributeMap.java
+@@ -50,9 +50,18 @@ public class AttributeMap {
+     }
+ 
+     public @Nullable AttributeInstance getInstance(Holder<Attribute> attribute) {
+-        return this.attributes.computeIfAbsent(attribute, holder -> this.supplier.createInstance(this::onAttributeModified, (Holder<Attribute>)holder));
++        // Pulse start - Reduce allocations: look up first, and reuse one creation function
++        final AttributeInstance existing = this.attributes.get(attribute);
++        return existing != null ? existing : this.attributes.computeIfAbsent(attribute, this.pulse$create);
+     }
+ 
++    private final java.util.function.Function<Holder<Attribute>, AttributeInstance> pulse$create = this::pulse$createInstance;
++
++    private AttributeInstance pulse$createInstance(final Holder<Attribute> holder) {
++        return this.supplier.createInstance(this::onAttributeModified, holder);
++    }
++    // Pulse end - Reduce allocations
++
+     public boolean hasAttribute(Holder<Attribute> attribute) {
+         return this.attributes.get(attribute) != null || this.supplier.hasAttribute(attribute);
+     }

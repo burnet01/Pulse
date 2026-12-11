@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:13:05 -0600
+Subject: [PATCH] Hub mode
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 429c953443e6fa88d77c57f5bedaf2dd8e0f7e03..6ecab4cd287db879a6efcce01697871b781cda5c 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1078,7 +1078,142 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+ 
+     // Paper start - optimise entity tracker
++    // Pulse start - Hub mode
++    // Inside hub areas every player normally tracks every other player: tracker work and packets grow with the square
++    // of the player count. Each player in a hub instead sees only its nearest PulseHub.getMaxVisiblePlayers() other
++    // hub players, recomputed once a second (staggered). Players already visible get a 10% distance bonus so the edge
++    // of the set does not flicker. The tracker applies the set within its normal re-check interval.
++    private static final int PULSE_HUB_REFRESH = 20;
++
++    static boolean pulse$hubHides(final ServerPlayer viewer, final Entity entity) {
++        if (!viewer.pulse$inHub || !(entity instanceof ServerPlayer target) || !target.pulse$inHub || !dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()) {
++            return false;
++        }
++        final int slot = target.pulse$trackerSlot;
++        final long[] visible = viewer.pulse$hubVisible;
++        return slot < 0 || PULSE_SLOT_OWNERS[slot] != target || (slot >>> 6) >= visible.length || (visible[slot >>> 6] & (1L << slot)) == 0L;
++    }
++
++    private double[] pulse$hubDistances = new double[64];
++    private ServerPlayer[] pulse$hubCandidates = new ServerPlayer[64];
++    private boolean[] pulse$hubWasVisible = new boolean[64];
++
++    private void pulse$refreshHub() {
++        final java.util.List<ServerPlayer> players = this.level.players();
++        if (players.isEmpty()) {
++            return;
++        }
++        final String worldName = this.level.getWorld().getName();
++        final int tick = net.minecraft.server.MinecraftServer.currentTick;
++        for (int i = 0, len = players.size(); i < len; ++i) {
++            final ServerPlayer viewer = players.get(i);
++            if ((tick + viewer.getId()) % PULSE_HUB_REFRESH != 0) {
++                continue;
++            }
++            viewer.pulse$inHub = dev.pulsemc.pulse.api.hub.PulseHub.isInHub(worldName, viewer.getX(), viewer.getZ());
++            if (viewer.pulse$inHub) {
++                this.pulse$computeHubSet(viewer);
++            }
++        }
++    }
++
++    private void pulse$computeHubSet(final ServerPlayer viewer) {
++        final int cap = dev.pulsemc.pulse.api.hub.PulseHub.getMaxVisiblePlayers();
++        final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk chunk = this.level.moonrise$getNearbyPlayers().getChunk(viewer.chunkPosition());
++        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearby = chunk == null ? null : chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.VIEW_DISTANCE);
++        final long[] old = viewer.pulse$hubVisible;
++        int count = 0;
++        if (nearby != null) {
++            final ServerPlayer[] raw = nearby.getRawDataUnchecked();
++            for (int i = 0, len = nearby.size(); i < len; ++i) {
++                final ServerPlayer other = raw[i];
++                if (other == viewer || !other.pulse$inHub) {
++                    continue;
++                }
++                final int slot = pulse$slotOf(other);
++                final double dx = other.getX() - viewer.getX();
++                final double dz = other.getZ() - viewer.getZ();
++                double d = dx * dx + dz * dz;
++                final boolean wasVisible = (slot >>> 6) < old.length && (old[slot >>> 6] & (1L << slot)) != 0L;
++                if (wasVisible) {
++                    d *= 0.64; // already visible: keep it unless something is clearly (20%+) closer, so crowds don't churn
++                }
++                if (count == this.pulse$hubDistances.length) {
++                    this.pulse$hubDistances = java.util.Arrays.copyOf(this.pulse$hubDistances, count * 2);
++                    this.pulse$hubCandidates = java.util.Arrays.copyOf(this.pulse$hubCandidates, count * 2);
++                    this.pulse$hubWasVisible = java.util.Arrays.copyOf(this.pulse$hubWasVisible, count * 2);
++                }
++                this.pulse$hubWasVisible[count] = wasVisible;
++                this.pulse$hubDistances[count] = d;
++                this.pulse$hubCandidates[count] = other;
++                ++count;
++            }
++        }
++        double threshold = Double.POSITIVE_INFINITY;
++        if (count > cap) {
++            final double[] scratch = java.util.Arrays.copyOf(this.pulse$hubDistances, count);
++            threshold = pulse$select(scratch, cap - 1);
++        }
++        final int words = (PULSE_SLOT_OWNERS.length >>> 6) + 1;
++        final long[] visible = old.length >= words ? old : new long[words];
++        java.util.Arrays.fill(visible, 0L);
++        int shown = 0;
++        for (int i = 0; i < count && shown < Math.max(cap, 0); ++i) {
++            if (this.pulse$hubDistances[i] <= threshold) {
++                final int slot = this.pulse$hubCandidates[i].pulse$trackerSlot;
++                visible[slot >>> 6] |= 1L << slot;
++                ++shown;
++            }
++        }
++        viewer.pulse$hubVisible = visible;
++        // Apply only the pairs that changed, right away: no full tracker passes over every player.
++        for (int i = 0; i < count; ++i) {
++            final ServerPlayer other = this.pulse$hubCandidates[i];
++            final int slot = other.pulse$trackerSlot;
++            final boolean nowVisible = (visible[slot >>> 6] & (1L << slot)) != 0L;
++            if (nowVisible != this.pulse$hubWasVisible[i]) {
++                final ChunkMap.TrackedEntity tracked = this.entityMap.get(other.getId());
++                if (tracked != null) {
++                    tracked.updatePlayer(viewer);
++                }
++            }
++        }
++        java.util.Arrays.fill(this.pulse$hubCandidates, 0, count, null);
++    }
++
++    // k-th smallest (0-based) by quickselect; reorders the array.
++    private static double pulse$select(final double[] a, final int k) {
++        int lo = 0;
++        int hi = a.length - 1;
++        while (lo < hi) {
++            final double pivot = a[(lo + hi) >>> 1];
++            int i = lo;
++            int j = hi;
++            while (i <= j) {
++                while (a[i] < pivot) ++i;
++                while (a[j] > pivot) --j;
++                if (i <= j) {
++                    final double t = a[i];
++                    a[i] = a[j];
++                    a[j] = t;
++                    ++i;
++                    --j;
++                }
++            }
++            if (k <= j) {
++                hi = j;
++            } else if (k >= i) {
++                lo = i;
++            } else {
++                return a[k];
++            }
++        }
++        return a[k];
++    }
++    // Pulse end - Hub mode
++
+     private void newTrackerTick() {
++        if (dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()) this.pulse$refreshHub(); // Pulse - Hub mode
+         final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup entityLookup = (ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup)((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel)this.level).moonrise$getEntityLookup();;
+ 
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.entity.Entity> trackerEntities = entityLookup.trackerEntities;
+@@ -1558,7 +1693,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                     flag = dy * dy <= rangeY * rangeY;
+                 }
+             }
+-            flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z);
++            flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity); // Pulse - Hub mode
+             final boolean seen = this.pulse$maybeSeen(player) && this.seenBy.contains(player.connection);
+             return flag != seen;
+         }
+@@ -1794,7 +1929,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                         flag = vec3_dy * vec3_dy <= rangeY * rangeY;
+                     }
+                 }
+-                flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z);
++                flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity); // Pulse - Hub mode
+                 // Paper end - Configurable entity tracking range by Y
+                 // CraftBukkit start - respect vanish API
+                 // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index dbe5b5d60b82e77b01eddbb4402b6a6b833b6073..25026bb3e75730a538630e52ccec239a014e583c 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -849,6 +849,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     // is the only writer of the real health, and setMaxHealth only lowers it to a positive cap.
+     public boolean pulse$healthPositive = true;
+     public int pulse$trackerSlot = -1; // Pulse - Tracker seen bits
++    public boolean pulse$inHub; // Pulse - Hub mode
++    public long[] pulse$hubVisible = new long[0]; // Pulse - Hub mode: tracker slots of the nearest players this player may see
+     public long pulse$mapsChunk = Long.MIN_VALUE; // Pulse - Skip same-chunk map updates
+     public int pulse$mapsTick; // Pulse - Skip same-chunk map updates
+ 

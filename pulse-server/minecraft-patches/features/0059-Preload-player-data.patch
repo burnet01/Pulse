@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:24:35 -0600
+Subject: [PATCH] Preload player data
+
+
+diff --git a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
+index e16bb386ae500bc290970f8cba33c5999cf0a58d..6325c930b20a3b970fbdb5976a5c66b92e425d41 100644
+--- a/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerLoginPacketListenerImpl.java
+@@ -354,6 +354,11 @@ public class ServerLoginPacketListenerImpl implements ServerLoginPacketListener,
+                 this.disconnect(io.papermc.paper.adventure.PaperAdventure.asVanilla(asyncEvent.kickMessage())); // Paper - Adventure
+             }
+         }
++        // Pulse start - Preload player data: still on the async login thread
++        if (asyncEvent.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED && this.connection.isConnected()) {
++            ServerLoginPacketListenerImpl.this.server.getPlayerList().playerIo.pulse$preload(new net.minecraft.server.players.NameAndId(gameprofile));
++        }
++        // Pulse end - Preload player data
+         return gameprofile; // Paper - Add more fields to AsyncPlayerPreLoginEvent
+     }
+     // CraftBukkit end
+diff --git a/net/minecraft/world/level/storage/PlayerDataStorage.java b/net/minecraft/world/level/storage/PlayerDataStorage.java
+index 649514d59560a3099760f1de66dd24b86a0929c1..64a7506f8781731aac4f83773cf8b7f76092e5b6 100644
+--- a/net/minecraft/world/level/storage/PlayerDataStorage.java
++++ b/net/minecraft/world/level/storage/PlayerDataStorage.java
+@@ -32,6 +32,8 @@ public class PlayerDataStorage {
+ 
+     public void save(Player player) {
+         if (org.spigotmc.SpigotConfig.disablePlayerDataSaving) return; // Spigot
++        PULSE_SAVED_AT.put(player.getUUID(), System.nanoTime()); // Pulse - Preload player data: newer than any preload
++        PULSE_PRELOADED.remove(player.getUUID()); // Pulse - Preload player data
+         try (ProblemReporter.ScopedCollector scopedCollector = new ProblemReporter.ScopedCollector(player.problemPath(), LOGGER)) {
+             TagValueOutput tagValueOutput = TagValueOutput.createWithContext(scopedCollector, player.registryAccess());
+             player.saveWithoutId(tagValueOutput);
+@@ -132,13 +134,49 @@ public class PlayerDataStorage {
+     }
+     // Pulse end - Async player data writes
+ 
++    // Pulse start - Preload player data
++    // Reading, decompressing and data-fixing a joining player's file used to happen on the main thread. It is now
++    // done on the async login thread right after the pre-login events allowed the player; the join then takes the
++    // result. A preload is thrown away if that player was saved after it started (e.g. a duplicate login).
++    private record PulsePreloaded(long startedAt, Optional<CompoundTag> data) {}
++    private static final java.util.concurrent.ConcurrentHashMap<java.util.UUID, PulsePreloaded> PULSE_PRELOADED = new java.util.concurrent.ConcurrentHashMap<>();
++    private static final java.util.concurrent.ConcurrentHashMap<java.util.UUID, Long> PULSE_SAVED_AT = new java.util.concurrent.ConcurrentHashMap<>();
++
++    public void pulse$preload(final NameAndId nameAndId) {
++        if (!dev.pulsemc.pulse.ConfigManager.asyncPlayerSaves) {
++            return;
++        }
++        final long startedAt = System.nanoTime();
++        final long expired = startedAt - 120_000_000_000L; // drop preloads of players that never finished joining
++        PULSE_PRELOADED.values().removeIf(entry -> entry.startedAt() < expired);
++        try {
++            PULSE_PRELOADED.put(nameAndId.id(), new PulsePreloaded(startedAt, this.pulse$loadFromDisk(nameAndId)));
++        } catch (final Exception exception) {
++            LOGGER.warn("Failed to preload player data for {}", nameAndId.name(), exception);
++        }
++    }
++    // Pulse end - Preload player data
++
+     public Optional<CompoundTag> load(NameAndId nameAndId) {
++        // Pulse start - Preload player data
++        final PulsePreloaded preloaded = PULSE_PRELOADED.remove(nameAndId.id());
++        if (preloaded != null && PULSE_PENDING.get(nameAndId.id()) == null) {
++            final Long savedAt = PULSE_SAVED_AT.get(nameAndId.id());
++            if (savedAt == null || savedAt < preloaded.startedAt()) {
++                return preloaded.data();
++            }
++        }
++        // Pulse end - Preload player data
+         // Pulse start - Async player data writes: a save still being written is the newest data
+         final CompoundTag pulsePending = PULSE_PENDING.get(nameAndId.id());
+         if (pulsePending != null) {
+             return Optional.of(pulsePending.copy());
+         }
+         // Pulse end - Async player data writes
++        return this.pulse$loadFromDisk(nameAndId);
++    }
++
++    private Optional<CompoundTag> pulse$loadFromDisk(NameAndId nameAndId) { // Pulse - Preload player data
+         Optional<CompoundTag> optional = this.load(nameAndId, ".dat");
+         if (optional.isEmpty()) {
+             this.backup(nameAndId, ".dat");

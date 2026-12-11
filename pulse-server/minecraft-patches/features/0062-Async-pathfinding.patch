@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 15:45:28 -0600
+Subject: [PATCH] Async pathfinding
+
+
+diff --git a/net/minecraft/world/entity/ai/navigation/FlyingPathNavigation.java b/net/minecraft/world/entity/ai/navigation/FlyingPathNavigation.java
+index c20d10250e2fdd563d0fcfac47de1e276393b529..9ab2bb1036c40de2118218e918763074cd46022a 100644
+--- a/net/minecraft/world/entity/ai/navigation/FlyingPathNavigation.java
++++ b/net/minecraft/world/entity/ai/navigation/FlyingPathNavigation.java
+@@ -43,12 +43,13 @@ public class FlyingPathNavigation extends PathNavigation {
+ 
+     @Override
+     public void tick() {
++        this.pulse$pollAsync(); // Pulse - Async pathfinding
+         this.tick++;
+         if (this.hasDelayedRecomputation) {
+             this.recomputePath();
+         }
+ 
+-        if (!this.isDone()) {
++        if (this.pulse$following()) { // Pulse - Async pathfinding
+             if (this.canUpdatePath()) {
+                 this.followThePath();
+             } else if (this.path != null && !this.path.isDone()) {
+@@ -60,7 +61,7 @@ public class FlyingPathNavigation extends PathNavigation {
+                 }
+             }
+ 
+-            if (!this.isDone()) {
++            if (this.pulse$following()) { // Pulse - Async pathfinding
+                 Vec3 nextEntityPos = this.path.getNextEntityPos(this.mob);
+                 this.mob.getMoveControl().setWantedPosition(nextEntityPos.x, nextEntityPos.y, nextEntityPos.z, this.speedModifier);
+             }
+diff --git a/net/minecraft/world/entity/ai/navigation/PathNavigation.java b/net/minecraft/world/entity/ai/navigation/PathNavigation.java
+index 61c7ca1d262098583d40b78e22db8fa67cf1dec2..7194b1c248461ee2ea6b3447da005691c19e48a2 100644
+--- a/net/minecraft/world/entity/ai/navigation/PathNavigation.java
++++ b/net/minecraft/world/entity/ai/navigation/PathNavigation.java
+@@ -98,11 +98,91 @@ public abstract class PathNavigation {
+         this.speedModifier = speedModifier;
+     }
+ 
++    // Pulse start - Async pathfinding
++    public static final Path PULSE_PENDING = new Path(java.util.List.of(), BlockPos.ZERO, false);
++    private boolean pulse$asyncRequest;
++    private @Nullable PulsePending pulse$pending;
++    private @Nullable PathFinder pulse$asyncFinder;
++
++    private record PulsePending(java.util.concurrent.CompletableFuture<Path> future, int reachRange) {}
++
++    private @Nullable Path pulse$async(final java.util.function.Supplier<Path> request) {
++        if (!dev.pulsemc.pulse.ConfigManager.asyncPathfinding) {
++            return request.get();
++        }
++        this.pulse$asyncRequest = true;
++        try {
++            return request.get();
++        } finally {
++            this.pulse$asyncRequest = false;
++        }
++    }
++
++    private java.util.concurrent.@Nullable CompletableFuture<Path> pulse$running;
++
++    // The worker's own finder and evaluator, or null if they are busy or the navigation can't make its own.
++    private @Nullable PathFinder pulse$finder() {
++        if (this.pulse$running != null && !this.pulse$running.isDone()) {
++            return null;
++        }
++        final net.minecraft.world.level.pathfinder.NodeEvaluator current = this.nodeEvaluator;
++        PathFinder finder = this.pulse$asyncFinder;
++        if (finder == null) {
++            finder = this.createPathFinder(this.pathFinder.pulse$maxVisitedNodes());
++            this.pulse$asyncFinder = finder;
++        }
++        final net.minecraft.world.level.pathfinder.NodeEvaluator fresh = this.nodeEvaluator;
++        this.nodeEvaluator = current;
++        if (fresh != current) {
++            this.pulse$asyncEvaluator = fresh;
++        }
++        final net.minecraft.world.level.pathfinder.NodeEvaluator target = this.pulse$asyncEvaluator;
++        if (target == null) {
++            return null;
++        }
++        target.setCanPassDoors(current.canPassDoors());
++        target.setCanOpenDoors(current.canOpenDoors());
++        target.setCanFloat(current.canFloat());
++        target.setCanWalkOverFences(current.canWalkOverFences());
++        finder.setMaxVisitedNodes(this.pathFinder.pulse$maxVisitedNodes());
++        return finder;
++    }
++
++    private net.minecraft.world.level.pathfinder.NodeEvaluator pulse$asyncEvaluator;
++
++    // Applies a finished async search; called at the start of the navigation tick.
++    protected final void pulse$pollAsync() {
++        final PulsePending pending = this.pulse$pending;
++        if (pending == null || !pending.future().isDone()) {
++            return;
++        }
++        this.pulse$pending = null;
++        Path path;
++        try {
++            path = pending.future().join();
++        } catch (final Throwable throwable) {
++            path = null;
++        }
++        if (path != null && path.getTarget() != null) {
++            this.targetPos = path.getTarget();
++            this.reachRange = pending.reachRange();
++            this.resetStuckTimeout();
++        }
++        this.moveTo(path, this.speedModifier);
++    }
++
++    protected final boolean pulse$following() {
++        return this.path != null && !this.path.isDone();
++    }
++    // Pulse end - Async pathfinding
++
+     public void recomputePath() {
+         if (this.level.getGameTime() - this.timeLastRecompute > 20L) {
+             if (this.targetPos != null) {
++                final Path pulseOld = this.path; // Pulse - Async pathfinding
+                 this.path = null;
+-                this.path = this.createPath(this.targetPos, this.reachRange);
++                this.path = this.pulse$async(() -> this.createPath(this.targetPos, this.reachRange)); // Pulse - Async pathfinding
++                if (this.path == PULSE_PENDING) this.path = pulseOld; // Pulse - Async pathfinding: keep following the old path meanwhile
+                 this.timeLastRecompute = this.level.getGameTime();
+                 this.hasDelayedRecomputation = false;
+             }
+@@ -164,6 +244,15 @@ public abstract class PathNavigation {
+         } else if (this.path != null && !this.path.isDone() && targets.contains(this.targetPos)) {
+             return this.path;
+         } else {
++            // Pulse start - Async pathfinding: one search in flight per mob; newer requests wait for it
++            final boolean pulseAsync = this.pulse$asyncRequest && dev.pulsemc.pulse.ConfigManager.asyncPathfinding;
++            if (pulseAsync && this.pulse$pending != null) {
++                if (!this.pulse$pending.future().isDone()) {
++                    return PULSE_PENDING;
++                }
++                this.pulse$pending = null;
++            }
++            // Pulse end - Async pathfinding
+             // Paper start - EntityPathfindEvent
+             boolean copiedSet = false;
+             for (BlockPos possibleTarget : targets) {
+@@ -186,6 +275,21 @@ public abstract class PathNavigation {
+             BlockPos blockPos = offsetUpward ? this.mob.blockPosition().above() : this.mob.blockPosition();
+             int i = (int)(followRange + regionOffset);
+             PathNavigationRegion pathNavigationRegion = new PathNavigationRegion(this.level, blockPos.offset(-i, -i, -i), blockPos.offset(i, i, i));
++            // Pulse start - Async pathfinding
++            final PathFinder finder = pulseAsync ? this.pulse$finder() : null;
++            if (finder != null) {
++                final Set<BlockPos> jobTargets = targets;
++                final net.minecraft.world.entity.Mob jobMob = this.mob;
++                final float jobRange = followRange;
++                final float jobMultiplier = this.maxVisitedNodesMultiplier;
++                final java.util.concurrent.CompletableFuture<Path> future = dev.pulsemc.pulse.AsyncPaths.submit(
++                    () -> finder.findPath(pathNavigationRegion, jobMob, jobTargets, jobRange, reachRange, jobMultiplier));
++                this.pulse$running = future;
++                this.pulse$pending = new PulsePending(future, reachRange);
++                profilerFiller.pop();
++                return PULSE_PENDING;
++            }
++            // Pulse end - Async pathfinding
+             Path path = this.pathFinder.findPath(pathNavigationRegion, this.mob, targets, followRange, reachRange, this.maxVisitedNodesMultiplier);
+             profilerFiller.pop();
+             if (path != null && path.getTarget() != null) {
+@@ -204,11 +308,11 @@ public abstract class PathNavigation {
+     // Paper end - Perf: Optimise pathfinding
+ 
+     public boolean moveTo(double x, double y, double z, double speedModifier) {
+-        return this.moveTo(this.createPath(x, y, z, 1), speedModifier);
++        return this.moveTo(this.pulse$async(() -> this.createPath(x, y, z, 1)), speedModifier); // Pulse - Async pathfinding
+     }
+ 
+     public boolean moveTo(double x, double y, double z, int reachRange, double speedModifier) {
+-        return this.moveTo(this.createPath(x, y, z, reachRange), speedModifier);
++        return this.moveTo(this.pulse$async(() -> this.createPath(x, y, z, reachRange)), speedModifier); // Pulse - Async pathfinding
+     }
+ 
+     public boolean moveTo(Entity entity, double speedModifier) {
+@@ -217,7 +321,7 @@ public abstract class PathNavigation {
+             return false;
+         }
+         // Paper end - Perf: Optimise pathfinding
+-        Path path = this.createPath(entity, 1);
++        Path path = this.pulse$async(() -> this.createPath(entity, 1)); // Pulse - Async pathfinding
+         // Paper start - Perf: Optimise pathfinding
+         if (path != null && this.moveTo(path, speedModifier)) {
+             this.lastFailure = 0;
+@@ -232,6 +336,13 @@ public abstract class PathNavigation {
+     }
+ 
+     public boolean moveTo(@Nullable Path path, double speedModifier) {
++        // Pulse start - Async pathfinding
++        if (path == PULSE_PENDING) {
++            this.speedModifier = speedModifier;
++            return true;
++        }
++        this.pulse$pending = null; // a path given directly replaces a search in flight
++        // Pulse end - Async pathfinding
+         if (path == null) {
+             this.path = null;
+             return false;
+@@ -262,12 +373,13 @@ public abstract class PathNavigation {
+     }
+ 
+     public void tick() {
++        this.pulse$pollAsync(); // Pulse - Async pathfinding
+         this.tick++;
+         if (this.hasDelayedRecomputation) {
+             this.recomputePath();
+         }
+ 
+-        if (!this.isDone()) {
++        if (this.pulse$following()) { // Pulse - Async pathfinding
+             if (this.canUpdatePath()) {
+                 this.followThePath();
+             } else if (this.path != null && !this.path.isDone()) {
+@@ -281,7 +393,7 @@ public abstract class PathNavigation {
+                 }
+             }
+ 
+-            if (!this.isDone()) {
++            if (this.pulse$following()) { // Pulse - Async pathfinding
+                 Vec3 tempMobPos = this.path.getNextEntityPos(this.mob);
+                 this.mob.getMoveControl().setWantedPosition(tempMobPos.x, this.getGroundY(tempMobPos), tempMobPos.z, this.speedModifier);
+             }
+@@ -383,7 +495,7 @@ public abstract class PathNavigation {
+     }
+ 
+     public boolean isDone() {
+-        return this.path == null || this.path.isDone();
++        return this.pulse$pending == null && (this.path == null || this.path.isDone()); // Pulse - Async pathfinding: a search in flight is not done
+     }
+ 
+     public boolean isInProgress() {
+@@ -391,6 +503,7 @@ public abstract class PathNavigation {
+     }
+ 
+     public void stop() {
++        this.pulse$pending = null; // Pulse - Async pathfinding
+         this.path = null;
+     }
+ 
+diff --git a/net/minecraft/world/level/pathfinder/PathFinder.java b/net/minecraft/world/level/pathfinder/PathFinder.java
+index 168b475b38b2872b27c1ab15f6846323ac16dd2c..fe136af6214a018094d7387e3703c799af9a165f 100644
+--- a/net/minecraft/world/level/pathfinder/PathFinder.java
++++ b/net/minecraft/world/level/pathfinder/PathFinder.java
+@@ -27,6 +27,10 @@ public class PathFinder {
+     private final BinaryHeap openSet = new BinaryHeap();
+     private BooleanSupplier captureDebug = () -> false;
+ 
++    public int pulse$maxVisitedNodes() { // Pulse - Async pathfinding
++        return this.maxVisitedNodes;
++    }
++
+     public PathFinder(NodeEvaluator nodeEvaluator, int maxVisitedNodes) {
+         this.nodeEvaluator = nodeEvaluator;
+         this.maxVisitedNodes = maxVisitedNodes;
+diff --git a/net/minecraft/world/level/pathfinder/PathfindingContext.java b/net/minecraft/world/level/pathfinder/PathfindingContext.java
+index 57d60080810054ad791ac8537e105413576a666f..7122d794d107dceee4aa2e18df61410079cb6666 100644
+--- a/net/minecraft/world/level/pathfinder/PathfindingContext.java
++++ b/net/minecraft/world/level/pathfinder/PathfindingContext.java
+@@ -15,7 +15,7 @@ public class PathfindingContext {
+ 
+     public PathfindingContext(CollisionGetter level, Mob mob) {
+         this.level = level;
+-        if (mob.level() instanceof ServerLevel serverLevel) {
++        if (mob.level() instanceof ServerLevel serverLevel && !dev.pulsemc.pulse.AsyncPaths.isWorker()) { // Pulse - Async pathfinding: the shared cache is tick-thread only
+             this.cache = serverLevel.getPathTypeCache();
+         } else {
+             this.cache = null;

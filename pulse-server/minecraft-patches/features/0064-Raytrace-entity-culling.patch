@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 16:00:02 -0600
+Subject: [PATCH] Raytrace entity culling
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 7f13122b90cab02a0d93f53666d3eb29d319e00e..443c58cb6f38eb94d900039a41289775b8a7a383 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1703,7 +1703,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                     flag = dy * dy <= rangeY * rangeY;
+                 }
+             }
+-            flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity); // Pulse - Hub mode
++            flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity) && !dev.pulsemc.pulse.EntityCulling.isCulled(player, this.entity); // Pulse - Hub mode, Entity culling
+             final boolean seen = this.pulse$maybeSeen(player) && this.seenBy.contains(player.connection);
+             return flag != seen;
+         }
+@@ -1939,7 +1939,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                         flag = vec3_dy * vec3_dy <= rangeY * rangeY;
+                     }
+                 }
+-                flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity); // Pulse - Hub mode
++                flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity) && !dev.pulsemc.pulse.EntityCulling.isCulled(player, this.entity); // Pulse - Hub mode, Entity culling
+                 // Paper end - Configurable entity tracking range by Y
+                 // CraftBukkit start - respect vanish API
+                 // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
