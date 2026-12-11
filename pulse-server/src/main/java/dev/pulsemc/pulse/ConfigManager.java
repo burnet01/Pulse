@@ -62,6 +62,7 @@ public class ConfigManager {
     public static boolean reuseOutboxBatches = true;
     public static boolean fastBroadcast = true;
     public static boolean aggregateBroadcastMetrics = true;
+    public static boolean fastLocalSoundBroadcast = true;
 
     // Performance - Login
     public static boolean asyncPlayerDataPrefetch = true;
@@ -425,6 +426,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             aggregateBroadcastMetrics = new Setting<>(config, "performance.network.aggregate-broadcast-metrics", true)
+                    .validateType(Boolean.class)
+                    .get();
+            fastLocalSoundBroadcast = new Setting<>(config, "performance.network.fast-local-sound-broadcast", true)
                     .validateType(Boolean.class)
                     .get();
 
@@ -836,6 +840,8 @@ public class ConfigManager {
                 fast-entity-broadcast: true
                 # Count fast sends once per broadcast rather than once per viewer.
                 aggregate-broadcast-metrics: true
+                # Classify nearby sound packets once before sending to all eligible listeners.
+                fast-local-sound-broadcast: true
             
               # Chunk sending.
               chunk-sending:

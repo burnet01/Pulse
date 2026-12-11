@@ -336,8 +336,19 @@ public class PulseBuffer implements NetworkBuffer {
     };
 
     public static boolean canFastBroadcast(final Packet<?> packet) {
-        if (!ConfigManager.fastBroadcast || !ConfigManager.enabled || !ConfigManager.networkOutbox
-            || !FAST_BROADCAST.get(packet.getClass())
+        return ConfigManager.fastBroadcast && FAST_BROADCAST.get(packet.getClass()) && canQueueBroadcast(packet);
+    }
+
+    public static boolean canFastSoundBroadcast(final Packet<?> packet) {
+        return ConfigManager.fastLocalSoundBroadcast
+            && packet != null
+            && (packet.getClass() == net.minecraft.network.protocol.game.ClientboundSoundPacket.class
+                || packet.getClass() == net.minecraft.network.protocol.game.ClientboundSoundEntityPacket.class)
+            && canQueueBroadcast(packet);
+    }
+
+    private static boolean canQueueBroadcast(final Packet<?> packet) {
+        if (!ConfigManager.enabled || !ConfigManager.networkOutbox
             || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()) {
             return false;
         }
