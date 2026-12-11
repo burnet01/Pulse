@@ -316,6 +316,53 @@ public class PulseBuffer implements NetworkBuffer {
                 packet instanceof ClientboundBlockEntityDataPacket;
     }
 
+    // Pulse start - Fast entity broadcast
+    // Entity update packets broadcast by the tracker: plain game packets with no dispatch hooks, extra packets, flush
+    // or batching special cases. Whether a broadcast qualifies is decided once (canFastBroadcast); each viewer then
+    // only needs the connection state checks in Connection#pulse$fastSend.
+    private static final ClassValue<Boolean> FAST_BROADCAST = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(final Class<?> type) {
+            return type == net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Pos.class
+                || type == net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.PosRot.class
+                || type == net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Rot.class
+                || type == net.minecraft.network.protocol.game.ClientboundRotateHeadPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket.class;
+        }
+    };
+
+    public static boolean canFastBroadcast(final Packet<?> packet) {
+        if (!ConfigManager.fastBroadcast || !ConfigManager.enabled || !ConfigManager.networkOutbox
+            || !FAST_BROADCAST.get(packet.getClass())
+            || !ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()) {
+            return false;
+        }
+        if (ConfigManager.emulateEvents && PulsePacketSendEvent.getHandlerList().getRegisteredListeners().length > 0) {
+            return false;
+        }
+        final var classes = packetClasses;
+        return classes != null && (classes.getInt(packet.getClass()) & (BYPASS | INSTANT)) == 0;
+    }
+
+    // Returns false if the packet was not queued; the caller then uses the normal send path.
+    public boolean pulse$fastQueue(final Packet<?> packet) {
+        if (!listener.connection.pulse$fastSend(packet)) {
+            return false;
+        }
+        Metrics.logicalCounter.incrementAndGet();
+        final int count = bufferedCount.incrementAndGet();
+        if ((count & 31) == 0 && getPendingBytes() > (ConfigManager.maxBatchBytes - ConfigManager.safetyMargin)) {
+            flush(FlushReason.LIMIT_BYTES);
+        } else if (count >= ConfigManager.maxBatchSize) {
+            flush(FlushReason.LIMIT_COUNT);
+        }
+        return true;
+    }
+    // Pulse end - Fast entity broadcast
+
     public void queuePacketToNetty(Packet<?> packet, @Nullable ChannelFutureListener listenerCb) {
         listener.connection.send(packet, listenerCb, false);
         int count = bufferedCount.incrementAndGet();
