@@ -17,6 +17,7 @@ The last valid uncapped crowd result is **12.74 MSPT at 500 players**. The uncap
 - Patch 0069 queues nearby sounds through the existing fast broadcast path while honoring packet filters and visibility. Its toggle is `performance.network.fast-local-sound-broadcast`, enabled by default.
 - Patch 0070 adds optional crowd movement throttling. `performance.tracker.crowd-player-interval: 1` disables it. The defaults for `crowd-player-viewers` and `crowd-player-distance` are 128 and 8 blocks. The fast path resynchronizes viewers after skipped updates.
 - Patch 0071 skips repeated spatial-index checks within the same section and retains the thread ownership check. Its toggle is `performance.entities.skip-same-section-move-checks`, enabled by default.
+- Patch 0072 adds `parallel-world-ticking.player-ticks`, off by default. It runs established player tick bodies on their world workers when at least two worlds contain players. Packet processing, connection housekeeping, and disconnects stay on the main thread. The opt-in changes the threading of plugin callbacks raised by a player tick.
 - The steady-state harness waits for all bots to spawn before starting their movement and combat. It rejects a measured sample with an unexpected count. Disable Lag Shield on fixed-distance comparisons because it can lower simulation distance during a crowded join.
 - Packaging needed a larger Gradle heap on this laptop. The p58 through p60 jars built with `./gradlew "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m" createMojmapPaperclipJar`.
 
@@ -33,9 +34,10 @@ All runs: laptop on AC power, simulation distance 6, 20 TPS. Results are in `ben
 | 500 | crowd (all in one spot), G1 | **12.74** | 32.5 / 37.1 | p56-g1-crowd500 |
 | 1000 | spread across three parallel worlds, AI on | **31.43** | 43.35 / 70.93 | p59-3w-spread1000 |
 | 1000 | spread across three parallel worlds, AI on | 32.88 | 45.17 / 62.02 | p60-3w-spread1000 |
+| 1000 | spread across three parallel worlds, AI on | 31.77 | 49.68 / 82.67 | p61-3w-spread1000 |
 | 1000 | capped crowd, cap 96, refresh 60 ticks | 51.30 | 123.37 / 232.95 | p59-hub96-crowd1000, first full window only |
 
-The p59 spread run held 19.97 and 20.00 TPS across two full 30-second windows. The p60 repeat held 20.00 TPS for both windows. Both kept all 1,000 bots online without kicks. Tail percentiles in the table exclude the short cutoff samples. The spread profile put 67% of main-thread samples under the player tick inside `Connection.tick`. The capped crowd run lost connections after its first full window and did not yield a valid 60-second result. The chart is in `bench/run/pulse-mspt.svg`.
+The p59 spread run held 19.97 and 20.00 TPS across two full 30-second windows. The p60 and p61 repeats stayed at 19.97?20.00 TPS. All three kept 1,000 bots online without kicks. Tail percentiles in the table exclude the short cutoff samples. The spread profile put 67% of main-thread samples under the player tick inside `Connection.tick`. The capped crowd run lost connections after its first full window and did not yield a valid 60-second result. The chart is in `bench/run/pulse-mspt.svg`.
 
 ### Results from the last session
 

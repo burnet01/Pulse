@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:05:57 -0600
+Subject: [PATCH] Run established player ticks on their world workers
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 72c62918b3ff8c89e9d2a36fae3205ff7a1a777c..4eee2694fa6535f17df279c83357df0b3bea09ec 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -94,6 +94,11 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     private static boolean enableExplicitFlush = Boolean.getBoolean("paper.explicit-flush"); // Paper - Disable explicit network manager flushing
+     // Paper end
+     // Paper start - add utility methods
++    public boolean pulse$canTickPlayerOnWorldThread(final PacketListener listener) {
++        return !this.isPending && !this.isMemoryConnection() && this.isConnected()
++            && this.packetListener == listener && this.pendingActions.isEmpty();
++    }
++
+     public final net.minecraft.server.level.ServerPlayer getPlayer() {
+         if (this.packetListener instanceof net.minecraft.server.network.ServerGamePacketListenerImpl impl) {
+             return impl.player;
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 7a430228eb84e3e0272ca97ea90c19320a882406..75b5b602becf5cd1a94490904fd1abec0e347b4d 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1908,6 +1908,17 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked
+ 
+         profilerFiller.popPush("connection");
++        if (dev.pulsemc.pulse.ConfigManager.parallelWorldTicking && dev.pulsemc.pulse.ConfigManager.parallelWorldPlayerTicks
++            && this.levels.size() > 1 && !this.isPaused()) {
++            this.isIteratingOverLevels = true;
++            try {
++                dev.pulsemc.pulse.ParallelWorlds.tickPlayers(new java.util.ArrayList<>(this.levels.values()));
++            } catch (Throwable error) {
++                throw new ReportedException(CrashReport.forThrowable(error, "Exception ticking players on world threads"));
++            } finally {
++                this.isIteratingOverLevels = false;
++            }
++        }
+         this.tickConnection();
+         profilerFiller.popPush("players");
+         this.playerList.tick();
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index 7899c3429d475afd22f90b93035139bbd3c3af1e..c2f0c500aeeb67e01c51ee223361801a1daeb18d 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -409,6 +409,11 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+     }
+ 
+     public void disconnect(DisconnectionDetails disconnectionDetails) {
++        if (dev.pulsemc.pulse.ParallelWorlds.inParallelPlayerPhase()
++            && ca.spottedleaf.moonrise.common.util.TickThread.isTickThread() && !this.server.isSameThread()) {
++            dev.pulsemc.pulse.ParallelWorlds.defer(() -> this.disconnect(disconnectionDetails));
++            return;
++        }
+         // CraftBukkit start - fire PlayerKickEvent
+         if (this.processedDisconnect) {
+             return;
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index feaea2bd0c14d50acacf2d8a45425c10bb36e1b7..d136a6d4289dece84a2392e74adde98a6108886a 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -361,13 +361,37 @@ public class ServerGamePacketListenerImpl
+         );
+     // Purpur end - AFK API
+     
+-    @Override
+-    public void tick() {
+-        if (this.isDisconnected()) return; // Paper
++    private int pulse$worldBodyTick = Integer.MIN_VALUE;
++    private @Nullable RuntimeException pulse$worldBodyFailure;
++
++    private void pulse$ackBlockChanges() {
+         if (this.ackBlockChangesUpTo > -1) {
+             this.send(new ClientboundBlockChangedAckPacket(this.ackBlockChangesUpTo));
+             this.ackBlockChangesUpTo = -1;
+         }
++    }
++
++    public final void pulse$tickPlayerOnWorldThread() {
++        if (this.isDisconnected() || this.waitingForSwitchToConfig || this.waitingForRespawn
++            || !this.connection.pulse$canTickPlayerOnWorldThread(this)) {
++            return;
++        }
++
++        this.pulse$worldBodyTick = MinecraftServer.currentTick;
++        this.pulse$worldBodyFailure = null;
++        try {
++            this.pulse$ackBlockChanges();
++            this.pulse$tickPlayerBody();
++        } catch (RuntimeException failure) {
++            // Connection.tick still handles failures on the main thread.
++            this.pulse$worldBodyFailure = failure;
++        }
++    }
++
++    @Override
++    public void tick() {
++        if (this.isDisconnected()) return; // Paper
++        this.pulse$ackBlockChanges();
+ 
+         if (this.server.isPaused() || !this.tickPlayer()) {
+             this.keepConnectionAlive();
+@@ -396,13 +420,26 @@ public class ServerGamePacketListenerImpl
+         // Pulse end - connect PulseBuffer
+     }
+ 
+-    private boolean tickPlayer() {
++    private void pulse$tickPlayerBody() {
+         this.resetPosition();
+         this.player.xo = this.player.getX();
+         this.player.yo = this.player.getY();
+         this.player.zo = this.player.getZ();
+         this.player.doTick();
+         this.player.absSnapTo(this.firstGoodX, this.firstGoodY, this.firstGoodZ, this.player.getYRot(), this.player.getXRot());
++    }
++
++    private boolean tickPlayer() {
++        if (this.pulse$worldBodyTick == MinecraftServer.currentTick) {
++            this.pulse$worldBodyTick = Integer.MIN_VALUE;
++            if (this.pulse$worldBodyFailure != null) {
++                final RuntimeException failure = this.pulse$worldBodyFailure;
++                this.pulse$worldBodyFailure = null;
++                throw failure;
++            }
++        } else {
++            this.pulse$tickPlayerBody();
++        }
+         this.tickCount++;
+         this.knownMovePacketCount = this.receivedMovePacketCount;
+         if (this.clientIsFloating && !this.player.isSleeping() && !this.player.isPassenger() && !this.player.isDeadOrDying()) {
