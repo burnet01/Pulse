@@ -58,6 +58,7 @@ public class ConfigManager {
 
     // Performance - Network
     public static boolean networkOutbox = true;
+    public static int hubRefreshInterval = 20;
     public static boolean reuseOutboxBatches = true;
     public static boolean fastBroadcast = true;
 
@@ -310,6 +311,10 @@ public class ConfigManager {
             spawnerValues = newSpawnerValues;
             ++spawnerGeneration;
             // Hub mode
+            hubRefreshInterval = new Setting<>(config, "hub.refresh-interval-ticks", 20)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Hub refresh interval must be >= 1! Provided: %s")
+                    .get();
             dev.pulsemc.pulse.api.hub.PulseHub.setEnabled(new Setting<>(config, "hub.enabled", true)
                     .validateType(Boolean.class)
                     .get());
@@ -623,11 +628,13 @@ public class ConfigManager {
               restore-after-seconds: 60
 
             # Hub mode: inside hub areas, each player only sees their nearest max-visible-players other players
-            # (recomputed every second). A packed spawn normally costs players x players; with a cap it costs
+            # (recomputed every 20 ticks by default). A packed spawn normally costs players x players; with a cap it costs
             # players x cap. Players outside hub areas are not affected. Plugins can add areas with the PulseHub API.
             hub:
               enabled: true
               max-visible-players: 150
+              # Increase this in busy hubs to reduce visibility changes as players move.
+              refresh-interval-ticks: 20
               # Each entry is "world" (the whole world) or "world:x1,z1,x2,z2" (a box). Empty = no hub areas.
               # Example: ["world:-100,-100,100,100", "lobby"]
               areas: []
