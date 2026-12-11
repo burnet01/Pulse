@@ -898,7 +898,7 @@ public class ConfigManager {
                 main-thread-outbox: true
                 # Reuse drained packet lists to reduce array allocations during entity broadcasts.
                 reuse-outbox-batches: true
-                # Reserve space using the previous batch size to avoid repeated growth on the next flush.
+                # Reserve space using recent batch sizes to avoid growth after a short tail flush.
                 reserve-reused-outbox-capacity: true
                 # Reserve space for frame headers and reuse exclusive buffers for small outgoing packets.
                 # Packet pipeline plugins must honor ByteBuf reader indexes. Off by default.

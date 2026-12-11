@@ -6,6 +6,15 @@ The goal is now **1000 players at 20 TPS, at about 10 to 15 MSPT**.
 - Every optimization is a feature patch with a config toggle.
 - Optimizations that keep vanilla behavior are on by default. Anything with a thread-safety or behavior risk is opt-in.
 
+### KOTH crowd pass
+
+The p65 build held 20 TPS with **500 bots in one uncapped crowd at 17.93 MSPT**. Both full windows held all 500 connections. The worst full-window p95 was 35.84 MSPT. Test settings were G1, AC power, simulation distance 6, Lag Shield off, and frozen mob AI. This is a separate workload from the 19.69 MSPT spread test.
+
+- Patch 0078 adds opt-in `performance.network.in-place-packet-framing`. The encoder reserves header space so small packets can reuse the same buffer through compression and length framing. The fallback still handles large, shared, and read-only buffers. A Netty EmbeddedChannel check passed 192 byte-for-byte cases.
+- Patch 0079 adds `performance.players.index-touch-candidates`, enabled by default. Pickup scans omit exact vanilla server-player entries, whose touch handler is empty. Other entities keep their scan order.
+- Patch 0080 keeps recent outbox capacity across short final batches under the existing `performance.network.reserve-reused-outbox-capacity` toggle.
+- The fresh 500-bot JFR put roughly 5% of main-thread samples in outbox array growth and roughly 2% in the pickup entity lookup. Netty direct buffer allocation appeared on roughly 24% of sampled Netty stacks.
+
 ### Current optimization pass
 
 The last valid uncapped crowd result is **12.74 MSPT at 500 players**. The uncapped 1,000-player attempts reached 1,000 online, but the server lost players during measurement. Those profiles can identify hot paths. Treat their MSPT as diagnostic only.
