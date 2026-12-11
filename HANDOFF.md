@@ -28,7 +28,8 @@ All runs: laptop on AC power, simulation distance 6, 20 TPS. Results are in `ben
 | Entity culling, 300 factions, AI on, baseline 7.01 | 8.57 ms with the result cache; 15.70 ms before the cache | opt-in |
 | Parallel sensors, 300 factions, AI on, few brain mobs | 7.36 vs 7.01 ms (noise) | opt-in |
 | ZGC vs G1, 500 crowd | ZGC 18.83 ms vs **G1 12.74 ms**: keep G1 | n/a |
-| Villagers and multi-world runs | see "Last runs" below | |
+| Parallel world ticking, 300 bots over 3 worlds | **10.60 → 6.80 ms** | opt-in |
+| Parallel sensors, 400 villagers | 12.66 → 17.24 ms (slower, keep off) | opt-in |
 
 ### Patches added in this campaign (`pulse-server/minecraft-patches/features`)
 
@@ -127,7 +128,22 @@ Also in this campaign:
 
 ### Last runs
 
-(filled in at the end of the session)
+All runs: 300 bots on the factions bench, AI on, jar `bench/run/pulse-p57.jar`, 60 s measured. No server errors in any run.
+
+| Run | Setup | Avg MSPT | p95 / p99 |
+|---|---|---:|---|
+| p57-3w-pwtOff | `bench worlds` (bots split over the overworld, nether and end) | 10.60 | 14.5 / 17.3 |
+| **p57-3w-pwtOn** | same, `parallel-world-ticking.enabled: true` | **6.80** | 10.6 / 16.0 |
+| p57-vill-sensOff | `bench villagers 400` | 12.66 | 17.6 / 24.2 |
+| p57-vill-sensOn | same, `parallel-sensors.enabled: true` | 17.24 | 29.7 / 36.8 |
+
+**Parallel world ticking** cut MSPT by 36% with three busy worlds. It is a strong candidate to recommend for HCF and factions servers, after they test their plugins on it.
+
+**Parallel sensors** are *slower* on this laptop.
+- The server thread spends more time parked waiting for the workers (1,119 vs 1,408 server-thread samples).
+- The work per mob is too small for the hand-off cost on these cores.
+- Possible causes are contention with the tracker and network threads, or lock and cache traffic in shared maps.
+- Keep it off. Before investing more: profile the worker threads, and try running it only when there are 500+ due mobs, using bigger batches, or using the tracker's existing pool.
 
 ---
 
