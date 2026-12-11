@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+if [ "$1" = "--snapshot" ]; then
+  cd "$(dirname "$0")" && rm -rf run/world-snapshot && mkdir -p run/world-snapshot && cp -r run/world run/world_nether run/world_the_end run/world-snapshot/ && rm -f run/world-snapshot/world/session.lock && echo "snapshot saved"; exit 0
+fi
 # Usage: run-bench.sh <jar> <label> <bots> <mode> [measureSeconds=90] [joinPerSec=50] [setupCommand]
 # Always records a JFR profile of the measured window to run/prof/<label>.jfr; MSPT is sampled every 30s.
 # Starts the server pinned to CPUs 0-7, runs bots pinned to CPUs 8-15, records PulseBench samples, stops the server.
@@ -7,7 +10,14 @@ cd "$(dirname "$0")"
 JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-90} RATE=${6:-50} SETUP=${7:-}
 JOIN=$(( BOTS / RATE + 15 ))
 SECS=$(( JOIN + MEASURE + 20 ))  # bots outlive the measured window (rcon/jfr latency + final sample)
-# Bots start from spawn every run (no saved positions), so every run walks the same paths over the same terrain.
+# Every run starts from the same world snapshot (terrain already generated along the bot paths, no saved
+# player positions), so runs are comparable. Create it once with: ./run-bench.sh --snapshot
+if [ -d run/world-snapshot ]; then
+  rm -rf run/world run/world_nether run/world_the_end
+  cp -r run/world-snapshot/. run/
+else
+  echo "WARNING: no run/world-snapshot; results depend on world state"
+fi
 rm -f run/world/playerdata/*.dat run/world/playerdata/*.dat_old 2>/dev/null
 powershell -NoProfile -Command "& '$(cygpath -w "$PWD/start-server.ps1")' -Jar $JAR" > /dev/null
 SPID=$(cat run/server.pid | tr -cd '0-9')
