@@ -39,6 +39,9 @@ public class ConfigManager {
     public static int dabActivationDistMod = 8;
     public static java.util.Set<net.minecraft.world.entity.EntityType<?>> dabBlacklist = java.util.Collections.emptySet();
 
+    // Performance - Entities
+    public static boolean skipIdleTravel = true;
+
     // Performance - Natural spawning
     public static int spawnChunkInterval = 4;
 
@@ -138,6 +141,11 @@ public class ConfigManager {
                     () -> lastLoadReport.add(mm.deserialize("<yellow>Unknown entity type in performance.dab.blacklisted-entities: " + id)));
             }
             dabBlacklist = blacklist;
+
+            // Performance - Entities
+            skipIdleTravel = new Setting<>(config, "performance.entities.skip-idle-travel", true)
+                    .validateType(Boolean.class)
+                    .get();
 
             // Performance - Natural spawning
             spawnChunkInterval = new Setting<>(config, "performance.spawning.chunk-interval", 4)
@@ -333,6 +341,10 @@ public class ConfigManager {
                 activation-dist-mod: 8
                 # Entity ids that always think every tick, e.g. [minecraft:villager]
                 blacklisted-entities: []
+            
+              entities:
+                # Skip the physics step for mobs standing still on solid ground with no movement input.
+                skip-idle-travel: true
             
               # Natural mob spawning.
               spawning:
