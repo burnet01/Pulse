@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 13:59:26 -0600
+Subject: [PATCH] Mob AI mode
+
+
+diff --git a/io/papermc/paper/entity/activation/ActivationRange.java b/io/papermc/paper/entity/activation/ActivationRange.java
+index bd89aca9634b3a2b048b3ff37a6d851d4c1365bf..ac9d8d5578dea34ca8393de178b4f8f084fe8323 100644
+--- a/io/papermc/paper/entity/activation/ActivationRange.java
++++ b/io/papermc/paper/entity/activation/ActivationRange.java
+@@ -211,7 +211,13 @@ public final class ActivationRange {
+                 return;
+             }
+             // Pulse start - Stop completed activation checks
+-            final boolean doDab = dab && entity instanceof Mob;
++            // Pulse start - Mob AI mode: frozen mobs need no activation, AI-less mobs need no DAB priority
++            if (entity instanceof Mob pulseMob && dev.pulsemc.pulse.ConfigManager.mobAiMode != 0
++                && (pulseMob.pulse$recentlyFrozen() || pulseMob.pulse$aiDisabled() && now <= entity.activatedTick)) {
++                return;
++            }
++            final boolean doDab = dab && entity instanceof Mob pulseDabMob && (dev.pulsemc.pulse.ConfigManager.mobAiMode == 0 || !pulseDabMob.pulse$aiDisabled());
++            // Pulse end - Mob AI mode
+             boolean needsActivation = now > entity.activatedTick;
+             if (!needsActivation && !doDab) {
+                 return;
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 7f7722982c5247ee5746736cb4a65603e8e52efd..60a618654a2152738db3ff0ce86ca2ebd6dbc0b9 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1080,6 +1080,9 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             }
+             if (!pulseParallel || tracker.pulse$needsTick) // Pulse - Parallel entity tracker scan
+             ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$tick(((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkData().nearbyPlayers);
++            if (entity instanceof net.minecraft.world.entity.Mob mob && mob.pulse$recentlyFrozen() && tracker.serverEntity.pulse$unchangedSinceSent()) { // Pulse - Mob AI mode: frozen mobs have nothing to sync
++                continue;
++            }
+             if (((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$hasPlayers()
+                 || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkStatus().isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
+                 tracker.serverEntity.sendChanges();
+diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
+index 3a817c92147bb78c60238f3ddc1644b721aed7a2..a9e56cf250dd707a61129ad86e37bb35347d785d 100644
+--- a/net/minecraft/server/level/ServerEntity.java
++++ b/net/minecraft/server/level/ServerEntity.java
+@@ -94,6 +94,22 @@ public class ServerEntity {
+     }
+     // Paper end - fix desync when a player is added to the tracker
+ 
++    // Pulse start - Mob AI mode
++    // True when nothing about the entity differs from what clients were last sent, so a frozen mob needs no sync.
++    public boolean pulse$unchangedSinceSent() {
++        if (this.forceStateResync || this.entity.needsSync || this.entity.getEntityData().isDirty() || !this.entity.getPassengers().isEmpty()) {
++            return false;
++        }
++        if (this.entity instanceof LivingEntity living && !living.getAttributes().getAttributesToSync().isEmpty()) {
++            return false;
++        }
++        return this.positionCodec.base.equals(this.entity.trackingPosition())
++            && Mth.packDegrees(this.entity.getYRot()) == this.lastSentYRot
++            && Mth.packDegrees(this.entity.getXRot()) == this.lastSentXRot
++            && Mth.packDegrees(this.entity.getYHeadRot()) == this.lastSentYHeadRot;
++    }
++    // Pulse end - Mob AI mode
++
+     public void sendChanges() {
+         // Paper start - optimise collisions
+         if (((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index bffa6ef2b8823ebcadd35d6df15c1dfca1f302a1..17178c49a26a872bb703042800ab269e8f3ecd30 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1455,6 +1455,7 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         ProfilerFiller profilerFiller = Profiler.get();
+         entity.tickCount++;
+         entity.totalEntityAge++; // Paper - age-like counter for all entities
++        if (dev.pulsemc.pulse.ConfigManager.mobAiMode == 2 && entity instanceof net.minecraft.world.entity.Mob mob && mob.pulse$frozenTick()) return; // Pulse - Mob AI mode
+         profilerFiller.push(() -> BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
+         profilerFiller.incrementCounter("tickNonPassenger");
+         final boolean isActive = io.papermc.paper.entity.activation.ActivationRange.checkIfActive(entity); // Paper - EAR 2
+diff --git a/net/minecraft/world/entity/Mob.java b/net/minecraft/world/entity/Mob.java
+index a45124856a8989b1d509241a5bd06df3adfb8628..09714e7d57d11f759df50552fd253f2847a23328 100644
+--- a/net/minecraft/world/entity/Mob.java
++++ b/net/minecraft/world/entity/Mob.java
+@@ -794,7 +794,7 @@ public abstract class Mob extends LivingEntity implements EquipmentUser, Leashab
+             // Pulse start - Staggered despawn checks
+             // Every mob searched for its nearest player every tick. Check every N ticks (staggered by id); a hard
+             // despawn waits at most N-1 ticks and the random soft-despawn chance is scaled by N to keep its rate.
+-            final int pulseInterval = dev.pulsemc.pulse.ConfigManager.despawnCheckInterval;
++            final int pulseInterval = dev.pulsemc.pulse.ConfigManager.despawnCheckInterval * (this.pulse$recentlyFrozen() ? 5 : 1); // Pulse - Mob AI mode: frozen mobs check 5x less often
+             if (pulseInterval > 1 && (this.tickCount + this.getId()) % pulseInterval != 0) {
+                 return;
+             }
+@@ -815,7 +815,7 @@ public abstract class Mob extends LivingEntity implements EquipmentUser, Leashab
+                  }
+ 
+                 if (despawnRangePair.soft().shouldDespawn(shape, dxSqr, dySqr, dzSqr, dy)) {
+-                    if (this.noActionTime > 600 && this.random.nextInt(Math.max(1, 800 / Math.max(1, dev.pulsemc.pulse.ConfigManager.despawnCheckInterval))) == 0 && this.removeWhenFarAway(distanceSquared)) { // Pulse - Staggered despawn checks
++                    if (this.noActionTime > 600 && this.random.nextInt(Math.max(1, 800 / Math.max(1, pulseInterval))) == 0 && this.removeWhenFarAway(distanceSquared)) { // Pulse - Staggered despawn checks
+                         this.discard(EntityRemoveEvent.Cause.DESPAWN); // CraftBukkit - add Bukkit remove cause
+                     }
+                 } else {
+@@ -828,11 +828,57 @@ public abstract class Mob extends LivingEntity implements EquipmentUser, Leashab
+         }
+     }
+ 
++    // Pulse start - Mob AI mode
++    // Whether this mob runs without AI under performance.mobs.ai-mode. Bosses, tamed pets, ridden mobs and exempt
++    // types keep vanilla AI.
++    public final boolean pulse$aiDisabled() {
++        if (dev.pulsemc.pulse.ConfigManager.mobAiMode == 0
++            || this instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon
++            || this instanceof net.minecraft.world.entity.boss.wither.WitherBoss
++            || dev.pulsemc.pulse.ConfigManager.mobAiExempt.contains(this.getType())
++            || (this instanceof net.minecraft.world.entity.TamableAnimal tamable && tamable.isTame())
++            || (this instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse && horse.isTamed())
++            || this.getControllingPassenger() instanceof net.minecraft.world.entity.player.Player) {
++            return false;
++        }
++        return true;
++    }
++
++    // Frozen mode: a mob at rest is not ticked at all. Returns true if this tick was skipped. Anything that can change
++    // the mob (damage, death, fire, knockback, falling, leash, riding) makes it tick normally until it settles again.
++    public final boolean pulse$frozenTick() {
++        if (!this.pulse$aiDisabled() || this.hurtTime > 0 || this.deathTime > 0 || this.isRemoved()
++            || this.isLeashed() || this.isVehicle() || this.isPassenger() || this.getRemainingFireTicks() > 0 || this.isDeadOrDying()) {
++            return false;
++        }
++        final Vec3 motion = this.getDeltaMovement();
++        if (this instanceof net.minecraft.world.entity.ambient.AmbientCreature) {
++            // Bats are always flying, so they would never count as settled; without AI they just hang in place.
++        } else if (motion.x * motion.x + motion.z * motion.z > 1.0E-6 || motion.y * motion.y > 0.01
++            || !(this.onGround() || this.isInWater() || this.isNoGravity())) {
++            return false;
++        }
++        if (this.invulnerableTime > 0) {
++            --this.invulnerableTime;
++        }
++        ++this.noActionTime; // keeps random far-away despawning working
++        this.pulse$frozenAt = net.minecraft.server.MinecraftServer.currentTick;
++        return true;
++    }
++
++    public int pulse$frozenAt = Integer.MIN_VALUE;
++
++    // Frozen during the previous or current tick (the tracker and activation run before entities tick).
++    public final boolean pulse$recentlyFrozen() {
++        return this.pulse$frozenAt >= net.minecraft.server.MinecraftServer.currentTick - 1;
++    }
++    // Pulse end - Mob AI mode
++
+     @Override
+     protected final void serverAiStep() {
+         this.noActionTime++;
+         // Paper start - Allow nerfed mobs to jump and float
+-        if (!this.aware) {
++        if (!this.aware || (dev.pulsemc.pulse.ConfigManager.mobAiMode != 0 && this.pulse$aiDisabled())) { // Pulse - Mob AI mode
+             if (this.goalFloat != null) {
+                 if (this.goalFloat.canUse()) this.goalFloat.tick();
+                 this.getJumpControl().tick();

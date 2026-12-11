@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:00:37 -0600
+Subject: [PATCH] Random tick range
+
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index de691d577e588c58f3bb9b93549b6d1f63815c2c..2264d92f6a0022215984750fc934b97121a0f386 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -171,8 +171,9 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         final int size = entityTickingChunks.size();
+ 
+         java.util.Objects.checkFromToIndex(0, size, raw.length);
++        final int pulseRange = dev.pulsemc.pulse.ConfigManager.randomTickRange; // Pulse - Random tick range
+         for (int i = 0; i < size; ++i) {
+-            world.tickChunk(raw[i], randomTickSpeed);
++            world.tickChunk(raw[i], pulseRange > 0 && randomTickSpeed > 0 && !this.pulse$playerWithin(raw[i], pulseRange) ? 0 : randomTickSpeed); // Pulse - Random tick range
+ 
+             // call mid-tick tasks for chunk system
+             if ((i & 7) == 0) {
+@@ -183,6 +184,37 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+     }
+     // Paper end - chunk tick iteration optimisations
+ 
++    // Pulse start - Random tick range
++    // Random ticks (crop/tree growth, grass spread, ...) and snow/ice only run in chunks within this many chunks of a
++    // player instead of the whole simulation distance; far chunks still tick entities, block ticks and lightning.
++    private boolean pulse$playerWithin(final LevelChunk chunk, final int range) {
++        if (range > 10) {
++            return true;
++        }
++        final ChunkPos pos = chunk.getPos();
++        final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk tracked = this.level.moonrise$getNearbyPlayers().getChunk(pos.x, pos.z);
++        if (tracked == null) {
++            return false;
++        }
++        final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> players = tracked.getPlayers(
++            range <= 3 ? ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_REALLY_SMALL : ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_SMALL);
++        if (players == null || players.size() == 0) {
++            return false;
++        }
++        if (range == 3) {
++            return true;
++        }
++        final ServerPlayer[] raw = players.getRawDataUnchecked();
++        for (int i = 0, len = players.size(); i < len; ++i) {
++            final ChunkPos playerPos = raw[i].chunkPosition();
++            if (Math.abs(playerPos.x - pos.x) <= range && Math.abs(playerPos.z - pos.z) <= range) {
++                return true;
++            }
++        }
++        return false;
++    }
++    // Pulse end - Random tick range
++
+ 
+     public ServerChunkCache(
+         ServerLevel level,

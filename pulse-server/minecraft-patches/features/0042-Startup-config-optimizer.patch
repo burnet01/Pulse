@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 14:12:34 -0600
+Subject: [PATCH] Startup config optimizer
+
+
+diff --git a/net/minecraft/server/Main.java b/net/minecraft/server/Main.java
+index 272e2871aca8d283229cc5618e3051146db56681..ed71c3e178e04138b8f5637b8705b9b3d747eb04 100644
+--- a/net/minecraft/server/Main.java
++++ b/net/minecraft/server/Main.java
+@@ -101,6 +101,7 @@ public class Main {
+             }
+ 
+             CrashReport.preload();
++            dev.pulsemc.pulse.StartupOptimizer.run(optionSet); // Pulse - Startup config optimizer
+             if (optionSet.has("jfrProfile")) { // CraftBukkit
+                 JvmProfiler.INSTANCE.start(Environment.SERVER);
+             }
