@@ -19,12 +19,13 @@ The last valid uncapped crowd result is **12.74 MSPT at 500 players**. The uncap
 - Patch 0071 skips repeated spatial-index checks within the same section and retains the thread ownership check. Its toggle is `performance.entities.skip-same-section-move-checks`, enabled by default.
 - Patch 0072 adds `parallel-world-ticking.player-ticks`, off by default. It runs established player tick bodies on their world workers when at least two worlds contain players. Packet processing, connection housekeeping, and disconnects stay on the main thread. The opt-in changes the threading of plugin callbacks raised by a player tick.
 - Patch 0073 avoids horizontal nearby-player map updates on vertical-only section changes. Patch 0074 uses the smaller nearby-player list when it can establish the exact nearest distance for natural spawning. The toggles are `performance.entities.skip-vertical-player-area-updates` and `performance.entities.local-spawn-player-distance`.
+- Patch 0075 reserves capacity before reusing a packet outbox list. Its toggle is `performance.network.reserve-reused-outbox-capacity`. Patch 0076 adds `performance.tracker.narrow-nearby-viewers`, off by default, to scan a smaller player list for short-range entities. It uses the original viewer scan when a tracking event listener is registered.
 - The steady-state harness waits for all bots to spawn before starting their movement and combat. It rejects a measured sample with an unexpected count. Disable Lag Shield on fixed-distance comparisons because it can lower simulation distance during a crowded join.
 - Packaging needed a larger Gradle heap on this laptop. The p58 through p60 jars built with `./gradlew "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m" createMojmapPaperclipJar`.
 
 ### Where we are
 
-All runs: laptop on AC power, simulation distance 6, 20 TPS. Results are in `bench/results.txt`; JFR profiles are in `bench/run/prof/<label>.jfr`.
+Runs use the laptop on AC power and simulation distance 6. Results are in `bench/results.txt`; JFR profiles are in `bench/run/prof/<label>.jfr`.
 
 | Players | Bench | Avg MSPT | p95 / p99 | Run label |
 |---|---|---:|---|---|
@@ -140,14 +141,12 @@ Also in this campaign:
 - Keep runs to about 2 to 3 minutes.
 - Noise is about ±0.5 ms at 100 players and ±1 ms at 300.
 
-### Suggested next steps
+### Remaining hotspots
 
-1. **Run 1000 players** on the crowd and spread benches to get a real number. The bot process may need more CPU affinity.
-2. **Crowd cost.** What's left is the player-to-player tracker fan-out (O(N²) movement packets) and young-GC pauses.
-   - Ideas: encode one movement packet per entity per tick and share it across all viewers. Reduce encode allocations.
-3. **Culling.** Check in-game pop-in around corners (bots can't test it). Consider making `players-only` the anti-ESP default.
-4. **Hub cap.** It was slower at 500 in one crowd (16.6 vs 14.75 ms) because of pairing churn. Try a 3 s refresh or more hysteresis.
-5. **Folia-style regionized ticking.** It was skipped as too risky. Revisit it only if one world can't hold 1000 players.
+1. In the 1,000-player spread profile, world workers spent about 12% of their samples in tracker updates and about 11% in natural spawning. Compare p62 through p64 at the same population with JFR when isolating either cost.
+2. `MeleeAttackGoal.canUse` still creates paths synchronously. In the p62 profile, it accounted for about 5% of world-tick samples. Existing async pathfinding covers active navigation requests and recomputation. A goal-start probe would need to discard stale targets and retain the pathfinding event on the tick thread.
+3. The uncapped 1,000-player crowd still exceeds capacity on this laptop. A Hub cap of 96 reached 51.30 MSPT for one full 30-second window before disconnects. The spread result had no visibility cap.
+4. The server process is pinned to logical CPUs 0?7 and bots to 8?15. A short p62 warmup sample used about 84% of the server's assigned CPU time.
 
 ### Last runs
 

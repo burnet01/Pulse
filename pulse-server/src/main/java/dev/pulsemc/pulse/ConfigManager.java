@@ -85,6 +85,7 @@ public class ConfigManager {
     public static volatile boolean parallelWorldTicking = false;
     public static boolean parallelWorldPlayerTicks = false;
     public static boolean asyncPathfinding = true;
+    public static boolean asyncMeleePathProbes = false;
     public static boolean parallelSensors = false;
     public static int parallelSensorThreads = 0;
     public static boolean entityCulling = false;
@@ -400,6 +401,9 @@ public class ConfigManager {
             parallelSensorThreads = new Setting<>(config, "performance.mobs.parallel-sensors.threads", 0).validateType(Integer.class)
                     .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
             asyncPathfinding = new Setting<>(config, "performance.mobs.async-pathfinding.enabled", true).validateType(Boolean.class).get();
+            asyncMeleePathProbes = new Setting<>(config, "performance.mobs.async-pathfinding.melee-goal-probes", false)
+                    .validateType(Boolean.class)
+                    .get();
             asyncPathThreads = new Setting<>(config, "performance.mobs.async-pathfinding.threads", 0).validateType(Integer.class)
                     .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
             parallelWorldTicking = new Setting<>(config, "parallel-world-ticking.enabled", false).validateType(Boolean.class).get();
@@ -793,6 +797,8 @@ public class ConfigManager {
                 # so a mob may start walking a tick or two later. Brain-based mobs (villagers, piglins) and plugin
                 # path requests stay synchronous. threads: 0 = auto (cores / 3, max 4).
                 async-pathfinding:
+                  # Start melee goals after their initial path probe finishes. Off by default.
+                  melee-goal-probes: false
                   enabled: true
                   threads: 0
                 # Parallel sensor phase (opt-in, experimental): the read-only part of mob AI (nearest entities,
