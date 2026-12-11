@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 16:40:57 -0600
+Subject: [PATCH] Reuse drained network outbox batches
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index dfc6ad07ab332d958581b7c78cf64d71000ae085..72c62918b3ff8c89e9d2a36fae3205ff7a1a777c 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -462,6 +462,11 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     // Entries are a Packet (no listener: the common case, no wrapper allocation) or a PulseQueued.
+     private java.util.ArrayList<Object> pulse$outbox = new java.util.ArrayList<>();
+ 
++    // Pulse - Reuse drained outbox batches once the event loop is finished with them.
++    private static final int PULSE_MAX_REUSABLE_BATCH = 4096;
++    private final java.util.concurrent.atomic.AtomicReference<java.util.ArrayList<Object>> pulse$spareOutbox =
++        new java.util.concurrent.atomic.AtomicReference<>();
++
+     public boolean pulse$hasOutbox() {
+         return !this.pulse$outbox.isEmpty();
+     }
+@@ -488,18 +493,29 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+             }
+             return;
+         }
+-        this.pulse$outbox = new java.util.ArrayList<>(Math.max(16, batch.size() + (batch.size() >> 1)));
++        final boolean reuse = dev.pulsemc.pulse.ConfigManager.reuseOutboxBatches;
++        final java.util.ArrayList<Object> spare = reuse ? this.pulse$spareOutbox.getAndSet(null) : null;
++        final int capacity = Math.max(16, batch.size() + (batch.size() >> 1));
++        this.pulse$outbox = spare != null ? spare
++            : new java.util.ArrayList<>(reuse ? Math.min(PULSE_MAX_REUSABLE_BATCH, capacity) : capacity);
+         this.channel.eventLoop().execute(() -> {
+-            for (int i = 0, len = batch.size(); i < len; ++i) {
+-                final Object queued = batch.get(i);
+-                if (queued instanceof PulseQueued withListener) {
+-                    this.doSendPacket(withListener.packet(), withListener.listener(), false);
+-                } else {
+-                    this.doSendPacket((Packet<?>) queued, null, false);
++            try {
++                for (int i = 0, len = batch.size(); i < len; ++i) {
++                    final Object queued = batch.get(i);
++                    if (queued instanceof PulseQueued withListener) {
++                        this.doSendPacket(withListener.packet(), withListener.listener(), false);
++                    } else {
++                        this.doSendPacket((Packet<?>) queued, null, false);
++                    }
++                }
++                if (flush) {
++                    this.channel.flush();
++                }
++            } finally {
++                if (reuse && batch.size() <= PULSE_MAX_REUSABLE_BATCH) {
++                    batch.clear();
++                    this.pulse$spareOutbox.set(batch);
+                 }
+-            }
+-            if (flush) {
+-                this.channel.flush();
+             }
+         });
+     }

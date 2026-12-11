@@ -58,6 +58,7 @@ public class ConfigManager {
 
     // Performance - Network
     public static boolean networkOutbox = true;
+    public static boolean reuseOutboxBatches = true;
     public static boolean fastBroadcast = true;
 
     // Performance - Login
@@ -409,6 +410,9 @@ public class ConfigManager {
 
             // Performance - Network
             networkOutbox = new Setting<>(config, "performance.network.main-thread-outbox", true)
+                    .validateType(Boolean.class)
+                    .get();
+            reuseOutboxBatches = new Setting<>(config, "performance.network.reuse-outbox-batches", true)
                     .validateType(Boolean.class)
                     .get();
             fastBroadcast = new Setting<>(config, "performance.network.fast-entity-broadcast", true)
@@ -814,6 +818,8 @@ public class ConfigManager {
                 # Hand packets sent from the main thread to the network threads in one batch per flush instead of
                 # one task per packet. Big win with many players close together.
                 main-thread-outbox: true
+                # Reuse drained packet lists to reduce array allocations during entity broadcasts.
+                reuse-outbox-batches: true
                 # Entity movement/rotation/metadata updates sent to every viewer skip the generic per-packet checks
                 # (classified once per broadcast) and go straight into each viewer's outbox. Same packets, same order.
                 fast-entity-broadcast: true

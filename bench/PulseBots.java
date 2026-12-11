@@ -83,6 +83,14 @@ public class PulseBots {
             long wait = target - System.nanoTime();
             if (wait > 0) Thread.sleep(wait / 1_000_000, (int) (wait % 1_000_000));
         }
+        if (a.length > 9) {
+            long joinDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Long.parseLong(a[9]));
+            while (online.get() < count && System.nanoTime() < joinDeadline) Thread.sleep(250);
+            if (online.get() < count) {
+                System.err.printf("[bots] join timed out: %d/%d online%n", online.get(), count);
+                seconds = 0;
+            }
+        }
         long end = System.currentTimeMillis() + seconds * 1000L;
         while (System.currentTimeMillis() < end) Thread.sleep(1000);
         for (Bot b : bots) b.close(null);

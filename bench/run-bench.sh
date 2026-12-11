@@ -8,9 +8,10 @@ fi
 set -u
 cd "$(dirname "$0")"
 JAR=$1 LABEL=$2 BOTS=$3 MODE=$4 MEASURE=${5:-90} RATE=${6:-50} SETUP=${7:-}
-JOIN=$(( BOTS / RATE + 15 ))
-[ "$MODE" = spread ] && JOIN=$(( JOIN + 20 ))  # bots walk up to 150 blocks to their homes first
-SECS=$(( JOIN + MEASURE + 20 ))  # bots outlive the measured window (rcon/jfr latency + final sample)
+JOIN_TIMEOUT=$(( BOTS / RATE + 100 ))
+SETTLE=10
+[ "$MODE" = spread ] && SETTLE=30  # bots walk up to 150 blocks to their homes first
+SECS=$(( SETTLE + MEASURE + 25 ))  # counted after all bots join
 # Every run starts from the same world snapshot (terrain already generated along the bot paths, no saved
 # player positions), so runs are comparable. Create it once with: ./run-bench.sh --snapshot
 if [ -d run/world-snapshot ]; then
@@ -29,10 +30,24 @@ sleep 3
 [ -n "$SETUP" ] && python rcon.py "$SETUP" && sleep 10
 python rcon.py "bench label $LABEL-warmup" > /dev/null
 # Bots pinned to logical CPUs 8-15 (Zen5c cores) so they don't steal from the server.
-powershell -NoProfile -Command "\$p = Start-Process -FilePath java -ArgumentList 'PulseBots.java','127.0.0.1','25565','774','run/reports/generated/reports/packets.json','$BOTS','$RATE','$MODE','$SECS' -NoNewWindow -PassThru -RedirectStandardOutput run/bots-out.log -RedirectStandardError run/bots-err.log; Start-Sleep -Milliseconds 300; foreach (\$c in Get-CimInstance Win32_Process -Filter \"ParentProcessId=\$(\$p.Id)\") { (Get-Process -Id \$c.ProcessId).ProcessorAffinity = [IntPtr]0xFF00 }; \$p.ProcessorAffinity = [IntPtr]0xFF00; \$p.WaitForExit()" &
+: > run/bots-out.log
+: > run/bots-err.log
+powershell -NoProfile -Command "\$p = Start-Process -FilePath java -ArgumentList 'PulseBots.java','127.0.0.1','25565','774','run/reports/generated/reports/packets.json','$BOTS','$RATE','$MODE','$SECS','bot','$JOIN_TIMEOUT' -NoNewWindow -PassThru -RedirectStandardOutput run/bots-out.log -RedirectStandardError run/bots-err.log; Start-Sleep -Milliseconds 300; foreach (\$c in Get-CimInstance Win32_Process -Filter \"ParentProcessId=\$(\$p.Id)\") { (Get-Process -Id \$c.ProcessId).ProcessorAffinity = [IntPtr]0xFF00 }; \$p.ProcessorAffinity = [IntPtr]0xFF00; \$p.WaitForExit()" &
 BOTPID=$!
-# Measure only after all bots have joined + a short settle.
-sleep $JOIN
+# Measure only after every bot has spawned and the workload has settled.
+JOIN_DEADLINE=$(( SECONDS + JOIN_TIMEOUT + 30 ))
+while ! grep -q "^\[bots\] online=$BOTS " run/bots-out.log; do
+  if ! kill -0 "$BOTPID" 2>/dev/null || [ "$SECONDS" -ge "$JOIN_DEADLINE" ]; then
+    echo "BENCHMARK INVALID: failed to reach $BOTS online bots"
+    tail -4 run/bots-out.log run/bots-err.log
+    wait "$BOTPID"
+    python rcon.py stop > /dev/null
+    for i in $(seq 1 90); do alive || break; sleep 1; done
+    exit 1
+  fi
+  sleep 1
+done
+sleep "$SETTLE"
 python rcon.py "bench label $LABEL" > /dev/null
 "/c/Program Files/Java/jdk-25.0.2/bin/jcmd" $(cat run/server.pid | tr -cd '0-9') JFR.start name=b settings=profile duration=${MEASURE}s filename="$(cygpath -w "$PWD/run/prof/$LABEL.jfr")" > /dev/null
 sleep $MEASURE
@@ -41,6 +56,13 @@ wait $BOTPID
 python rcon.py stop > /dev/null
 for i in $(seq 1 90); do alive || break; sleep 1; done  # wait for save + exit so the next run can lock the world
 tail -2 run/bots-out.log
+if ! grep "\[bench\]" run/server-out.log | grep ",$LABEL," | awk -F, -v bots="$BOTS" '
+  $3 != bots { invalid = 1 }
+  END { exit (NR == 0 || invalid) }
+'; then
+  echo "BENCHMARK INVALID: measured player count differs from $BOTS or no samples were recorded"
+  exit 1
+fi
 # Tick-weighted summary over the measured window.
 echo "30s samples (avg_ms,p50,p95,p99,max,tps):"
 grep "\[bench\]" run/server-out.log | grep ",$LABEL," | awk -F, '{printf "  %s ms avg | p50 %s p95 %s p99 %s max %s | tps %s | players %s entities %s chunks %s\n", $7,$8,$9,$10,$11,$12,$3,$4,$5}'
