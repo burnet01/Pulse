@@ -57,6 +57,7 @@ public class ConfigManager {
 
     // Performance - Players
     public static boolean batchTimeStats = true;
+    public static int idlePlayerInterval = 4;
 
     // Performance - Entity tracker
     public static int trackerUpdateInterval = 5;
@@ -179,6 +180,10 @@ public class ConfigManager {
             // Performance - Players
             batchTimeStats = new Setting<>(config, "performance.players.batch-time-statistics", true)
                     .validateType(Boolean.class)
+                    .get();
+            idlePlayerInterval = new Setting<>(config, "performance.players.idle-check-interval", 4)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1, "Idle check interval must be >= 1! Provided: %s")
                     .get();
 
             // Performance - Login
@@ -420,6 +425,10 @@ public class ConfigManager {
                 # Add play time, time since death/rest and crouch time to statistics once a second instead of every
                 # tick. These never fire Bukkit events; values are flushed before player data is saved.
                 batch-time-statistics: true
+                # Players that have stood still for a second, surrounded only by blocks with no touch effects (no
+                # portals, fire, berry bushes, cobwebs, plates, magma, liquids...), run block-effect and entity-push
+                # checks once every this many ticks instead of every tick. 1 = vanilla.
+                idle-check-interval: 4
             
               # Player login.
               login:
