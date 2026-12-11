@@ -1,5 +1,24 @@
 # Pulse performance work: handoff
 
+## Latest handoff
+
+Goal paused at the owner's request. The target is 2.0 MSPT or less in both 100-bot workloads, with 1.0 MSPT preferred. All numbers here use AC power, simulation distance 6, and the three full 30-second windows.
+
+| Run | Factions MSPT | Crowd MSPT |
+|---|---:|---:|
+| p27 at handoff | 5.36 | 6.19 |
+| Best run of the retained build | 4.24 | 5.06 |
+| Replay of the same retained jar | 5.76 | 5.86 |
+| p27 replay | 4.41 | See the benchmark results log |
+
+The best tested jar is `bench/run/pulse-activation-clean.jar`. It includes the packet classification table, patch 27 (redundant tracker set operations), and patch 28 (completed activation checks). The same-jar replay was slower overall, so the best numbers have not been reproduced. A paired comparison with fresh runs is needed before attributing small changes to code. The 20-bot spread walk on p27 measured 7.81 MSPT.
+
+New patches 29 and 30 were regenerated and committed locally at the owner's request. They stagger ordinary goal acquisition for resting ground mobs and defer formatting world profiler labels. Neither patch has been compiled into a server jar or benchmarked. The goal acquisition toggle is `performance.entities.stagger-idle-mob-goals`, on by default. Running goals, target acquisition, navigation, and physics retain their usual cadence.
+
+Async tracker, spawn cutoff, and fluid scan experiments were dropped from the feature series. Their jars, JFRs, and patch files remain under `bench/run`. The async scan ran on its worker, but the end-to-end result was mixed (4.29 factions and 5.01 crowd). The spawn cutoff measured 4.67 and 5.34. The fluid trial measured 5.89 and 6.58 while the retained jar also slowed in replay.
+
+Use a clean server build after rebuilding feature patches if incremental compilation is suspect. One incremental build omitted the existing `ServerLevel.pulse$spawnCheckKey` field and failed at runtime. The clean build command is `./gradlew :pulse-server:clean createMojmapPaperclipJar --no-build-cache`. Keep follow-up source drafts out of the generated Minecraft worktree while rebuilding. Paperweight restored a nested stash during patch regeneration in this session.
+
 Pulse is a paperweight fork of Purpur 1.21.11. The goal is the lowest possible MSPT at ~100 players. The target is ~1 ms; 60 players at ~1 ms is acceptable.
 State as of 2026-12-11: 26 Minecraft feature patches, all committed on `main` (48967be).
 
