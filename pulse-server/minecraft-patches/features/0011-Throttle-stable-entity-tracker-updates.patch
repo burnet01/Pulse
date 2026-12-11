@@ -11,7 +11,7 @@ entity moved more than 2 blocks, the chunk's nearby-player list changed, or
 every performance.tracker.update-interval ticks (default 5, 1 = vanilla).
 
 diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
-index 2356ae8662d30459ffebefccfd62aec38ea04ca4..1fd576d3ef8f23a56acd2dcb1591602625359613 100644
+index 2356ae8662d30459ffebefccfd62aec38ea04ca4..27c33b97c40cf89199ad6fc09bf2208f122099a5 100644
 --- a/net/minecraft/server/level/ChunkMap.java
 +++ b/net/minecraft/server/level/ChunkMap.java
 @@ -1219,6 +1219,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
@@ -47,3 +47,14 @@ index 2356ae8662d30459ffebefccfd62aec38ea04ca4..1fd576d3ef8f23a56acd2dcb15916026
              final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
  
              for (int i = 0, len = players.size(); i < len; ++i) {
+@@ -1384,7 +1403,9 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z);
+                 // Paper end - Configurable entity tracking range by Y
+                 // CraftBukkit start - respect vanish API
+-                if (flag && !player.getBukkitEntity().canSee(this.entity.getBukkitEntity())) { // Paper - only consider hits
++                // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
++                // so an already tracked pair only needs the visibility check when it is first added.
++                if (flag && !(dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.seenBy.contains(player.connection)) && !player.getBukkitEntity().canSee(this.entity.getBukkitEntity())) { // Paper - only consider hits
+                     flag = false;
+                 }
+                 // CraftBukkit end

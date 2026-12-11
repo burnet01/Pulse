@@ -58,6 +58,8 @@ public class ConfigManager {
     // Performance - Players
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
+    public static boolean cheapEntityChecks = true;
+    public static boolean ambientSleep = true;
 
     // Performance - Entity tracker
     public static int trackerUpdateInterval = 5;
@@ -179,6 +181,12 @@ public class ConfigManager {
 
             // Performance - Players
             batchTimeStats = new Setting<>(config, "performance.players.batch-time-statistics", true)
+                    .validateType(Boolean.class)
+                    .get();
+            ambientSleep = new Setting<>(config, "performance.entities.ambient-sleep", true)
+                    .validateType(Boolean.class)
+                    .get();
+            cheapEntityChecks = new Setting<>(config, "performance.entities.cheap-checks", true)
                     .validateType(Boolean.class)
                     .get();
             idlePlayerInterval = new Setting<>(config, "performance.players.idle-check-interval", 4)
@@ -409,6 +417,13 @@ public class ConfigManager {
               entities:
                 # Skip the physics step for mobs standing still on solid ground with no movement input.
                 skip-idle-travel: true
+                # Skip per-tick bookkeeping that cannot change anything, such as powder snow slowdown checks for
+                # entities that are not frozen.
+                cheap-checks: true
+                # Paper keeps any airborne or moving entity active regardless of activation range, which meant every
+                # bat and every swimming fish/squid ticked fully at any distance. When true they go inactive outside
+                # their activation range like other mobs (water mobs only while in water).
+                ambient-sleep: true
             
               # Locator bar (player waypoints). Every player is connected to every other player in the world,
               # so updating on every movement packet is O(players^2).

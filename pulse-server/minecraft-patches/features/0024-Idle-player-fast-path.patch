@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:45:51 -0600
+Subject: [PATCH] Idle player fast path
+
+A player standing still still ran the block effect check (stepOn and
+entityInside over every block its hitbox touches, with movement stepping and
+collector lists) and an entity push lookup every tick. After a second
+stationary on the ground, out of liquid, fire, powder snow and freezing, and
+only while every block the hitbox touches has no entityInside behaviour and
+the block below has no stepOn behaviour (portals, fire, berry bushes,
+cobwebs, pressure plates, magma etc. keep the per-tick check), run both every
+performance.players.idle-check-interval ticks (default 4, 1 = vanilla).
+Behaviour per block class is detected once via ClassValue and cached per
+block state. Pushing stays symmetric: a moving neighbour's push applies to
+both entities.
+
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 5f1cc872e7853e4a0e7683933380a4aab8ebb31e..d5fca1262e480fcea02c9961de1681d7768a40bf 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -917,8 +917,10 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+ 
+         this.wasInPowderSnow = this.isInPowderSnow;
+         this.isInPowderSnow = false;
++        if (!this.pulse$idleTick()) { // Pulse - Idle player fast path
+         this.updateInWaterStateAndDoFluidPushing();
+         this.updateFluidOnEyes();
++        } // Pulse - Idle player fast path
+         this.updateSwimming();
+         if (this.level() instanceof ServerLevel serverLevel) {
+             if (this.remainingFireTicks > 0) {
+@@ -1339,6 +1341,16 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+         }
+     }
+ 
++    // Pulse start - Idle player fast path
++    public boolean pulse$idleTick() {
++        return false;
++    }
++
++    protected void pulse$skipBlockEffects() {
++        this.movementThisTick.clear();
++    }
++    // Pulse end - Idle player fast path
++
+     protected void applyEffectsFromBlocks() {
+         this.finalMovementsThisTick.clear();
+         this.finalMovementsThisTick.addAll(this.movementThisTick);
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 235bc47681f4c38107407cde56661fccf1ed7297..9e4f0ea4a09e4a0228c7390720aae40819a950a5 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -445,7 +445,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         profilerFiller.push("livingEntityBaseTick");
+         if (this.isAlive() && this.level() instanceof ServerLevel serverLevel1) {
+             boolean flag = this instanceof Player;
+-            if (this.isInWall()) {
++            if (!this.pulse$idleTick() && this.isInWall()) { // Pulse - Idle player fast path
+                 this.hurtServer(serverLevel1, this.damageSources().inWall(), 1.0F);
+             } else if (flag && !serverLevel1.getWorldBorder().isWithinBounds(this.getBoundingBox())) {
+                 double d = serverLevel1.getWorldBorder().getDistanceToBorder(this) + serverLevel1.getWorldBorder().getSafeZone();
+@@ -3799,6 +3799,8 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+             if (!this.pulse$canSkipIdleTravel(vec3)) this.travel(vec3); // Pulse - Skip idle grounded travel
+         }
+ 
++        final boolean pulseIdle = this.pulse$idleTick(); // Pulse - Idle player fast path
++        if (pulseIdle) this.pulse$skipBlockEffects(); else // Pulse - Idle player fast path
+         if (!this.level().isClientSide() || this.isLocalInstanceAuthoritative()) {
+             this.applyEffectsFromBlocks();
+         }
+@@ -3829,7 +3831,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+             this.checkAutoSpinAttack(boundingBox, this.getBoundingBox());
+         }
+ 
+-        this.pushEntities();
++        if (!pulseIdle) this.pushEntities(); // Pulse - Idle player fast path
+         profilerFiller.pop();
+         // Paper start - Add EntityMoveEvent
+         // Purpur start - Ridables
+@@ -3969,6 +3971,63 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+     // A grounded mob with no movement input, no horizontal velocity and solid ground below ends travel() exactly
+     // where it started (gravity is cancelled by the floor). Skip the friction/gravity/collision sweep in that case.
+     // Block effects still apply (applyEffectsFromBlocks falls back to oldPosition -> position).
++    // Pulse start - Idle player fast path
++    // A player standing still where nothing around them can affect them runs the block effect check (stepOn /
++    // entityInside over its hitbox) and entity pushing once every few ticks instead of every tick. Only when every
++    // block the hitbox touches has no entityInside behaviour and the block below has no stepOn behaviour (portals,
++    // fire, berry bushes, cobwebs, plates, magma etc. always keep the per-tick check). Pushing stays symmetric: a
++    // moving neighbour's own push still applies to both entities.
++    private int pulse$stillTicks;
++    private int pulse$idleCheckedTick = -1;
++    private boolean pulse$idleResult;
++
++    // Whether this tick is one of an idle player's skipped ticks; computed once per tick.
++    @Override
++    public final boolean pulse$idleTick() {
++        if (this.pulse$idleCheckedTick != this.tickCount) {
++            this.pulse$idleCheckedTick = this.tickCount;
++            this.pulse$idleResult = this.pulse$idlePlayerSkip();
++        }
++        return this.pulse$idleResult;
++    }
++
++    private boolean pulse$idlePlayerSkip() {
++        final int interval = dev.pulsemc.pulse.ConfigManager.idlePlayerInterval;
++        if (interval <= 1 || !(this instanceof net.minecraft.server.level.ServerPlayer player) || player.isSpectator()) {
++            return false;
++        }
++        if (this.getX() != this.xo || this.getY() != this.yo || this.getZ() != this.zo || !this.onGround()) {
++            this.pulse$stillTicks = 0;
++            return false;
++        }
++        if (++this.pulse$stillTicks < 20 || (this.tickCount + this.getId()) % interval == 0) {
++            return false;
++        }
++        if (this.isInLiquid() || this.isOnFire() || this.isInPowderSnow || this.getTicksFrozen() > 0 || this.hurtTime > 0
++            || this.isPassenger() || this.isVehicle() || this.isSleeping()) {
++            return false;
++        }
++        final Level level = this.level();
++        final net.minecraft.world.phys.AABB box = this.getBoundingBox();
++        final int minX = Mth.floor(box.minX), maxX = Mth.floor(box.maxX - 1.0E-7);
++        final int minY = Mth.floor(box.minY), maxY = Mth.floor(box.maxY - 1.0E-7);
++        final int minZ = Mth.floor(box.minZ), maxZ = Mth.floor(box.maxZ - 1.0E-7);
++        final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
++        for (int x = minX; x <= maxX; ++x) {
++            for (int z = minZ; z <= maxZ; ++z) {
++                for (int y = minY; y <= maxY; ++y) {
++                    final BlockState state = level.getBlockStateIfLoaded(pos.set(x, y, z));
++                    if (state == null || !state.pulse$inertInside()) {
++                        return false;
++                    }
++                }
++            }
++        }
++        final BlockState below = level.getBlockStateIfLoaded(this.getOnPosLegacy());
++        return below != null && below.pulse$inertStepOn();
++    }
++    // Pulse end - Idle player fast path
++
+     // Players standing still on the ground: their position comes from the client, and server-side travel only
+     // re-applies gravity into the floor.
+     private boolean pulse$isIdlePlayerCandidate() {
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index b0d2ddd2b2abf2e2980b9440f7109c32e8606c04..371d829519185d1c54a1aef89b8978a3bcb2e2be 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -406,6 +406,7 @@ public abstract class Player extends Avatar implements ContainerUser {
+     }
+ 
+     protected void updatePlayerPose() {
++        if (this.pulse$idleTick() && this.getPose() == this.getDesiredPose()) return; // Pulse - Idle player fast path
+         if (this.canPlayerFitWithinBlocksAndEntitiesWhen(Pose.SWIMMING)) {
+             Pose desiredPose = this.getDesiredPose();
+             Pose pose;
+diff --git a/net/minecraft/world/level/block/state/BlockBehaviour.java b/net/minecraft/world/level/block/state/BlockBehaviour.java
+index 430712393db078423d5d7e3391cc0a6833cab434..a184430cffbceec26431df926bdfc82fe38bcbb4 100644
+--- a/net/minecraft/world/level/block/state/BlockBehaviour.java
++++ b/net/minecraft/world/level/block/state/BlockBehaviour.java
+@@ -369,6 +369,38 @@ public abstract class BlockBehaviour implements FeatureElement {
+         return 0;
+     }
+ 
++    // Pulse start - Idle player fast path
++    // Whether this block's class (or a superclass below BlockBehaviour/Block) overrides entityInside / stepOn.
++    private static final ClassValue<boolean[]> PULSE_HOOKS = new ClassValue<>() {
++        @Override
++        protected boolean[] computeValue(final Class<?> type) {
++            return new boolean[] {
++                pulse$overrides(type, "entityInside", BlockState.class, Level.class, BlockPos.class, Entity.class, InsideBlockEffectApplier.class, boolean.class),
++                pulse$overrides(type, "stepOn", Level.class, BlockPos.class, BlockState.class, Entity.class)
++            };
++        }
++    };
++
++    private static boolean pulse$overrides(Class<?> type, final String name, final Class<?>... params) {
++        for (; type != null && type != BlockBehaviour.class && type != net.minecraft.world.level.block.Block.class; type = type.getSuperclass()) {
++            try {
++                type.getDeclaredMethod(name, params);
++                return true;
++            } catch (final NoSuchMethodException ignored) {
++            }
++        }
++        return false;
++    }
++
++    public final boolean pulse$hasEntityInside() {
++        return PULSE_HOOKS.get(this.getClass())[0];
++    }
++
++    public final boolean pulse$hasStepOn() {
++        return PULSE_HOOKS.get(this.getClass())[1];
++    }
++    // Pulse end - Idle player fast path
++
+     protected void entityInside(BlockState state, Level level, BlockPos pos, Entity entity, InsideBlockEffectApplier effectApplier, boolean pastEdges) {
+     }
+ 
+@@ -416,6 +448,27 @@ public abstract class BlockBehaviour implements FeatureElement {
+     }
+ 
+     public abstract static class BlockStateBase extends StateHolder<Block, BlockState> implements ca.spottedleaf.moonrise.patches.starlight.blockstate.StarlightAbstractBlockState, ca.spottedleaf.moonrise.patches.collisions.block.CollisionBlockState { // Paper - rewrite chunk system // Paper - optimise collisions
++        // Pulse start - Idle player fast path
++        private byte pulse$inert = -1; // bit 0: no entityInside, bit 1: no stepOn
++
++        private int pulse$inertBits() {
++            byte bits = this.pulse$inert;
++            if (bits < 0) {
++                final Block block = this.getBlock();
++                bits = (byte) ((block.pulse$hasEntityInside() ? 0 : 1) | (block.pulse$hasStepOn() ? 0 : 2));
++                this.pulse$inert = bits;
++            }
++            return bits;
++        }
++
++        public final boolean pulse$inertInside() {
++            return (this.pulse$inertBits() & 1) != 0;
++        }
++
++        public final boolean pulse$inertStepOn() {
++            return (this.pulse$inertBits() & 2) != 0;
++        }
++        // Pulse end - Idle player fast path
+         private static final Direction[] DIRECTIONS = Direction.values();
+         private static final VoxelShape[] EMPTY_OCCLUSION_SHAPES = Util.make(new VoxelShape[DIRECTIONS.length], shape -> Arrays.fill(shape, Shapes.empty()));
+         private static final VoxelShape[] FULL_BLOCK_OCCLUSION_SHAPES = Util.make(

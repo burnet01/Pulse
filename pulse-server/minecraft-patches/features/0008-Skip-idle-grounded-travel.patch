@@ -10,7 +10,7 @@ DAB making idle mobs more common). Skip it in that case; block effects still
 apply. Toggle: performance.entities.skip-idle-travel (default on).
 
 diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
-index ff57854dea40de28868e023804b904514cda8fbd..ad03f2193fc9a8e655cc71eaa6ac4572637088a6 100644
+index ff57854dea40de28868e023804b904514cda8fbd..235bc47681f4c38107407cde56661fccf1ed7297 100644
 --- a/net/minecraft/world/entity/LivingEntity.java
 +++ b/net/minecraft/world/entity/LivingEntity.java
 @@ -3796,7 +3796,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
@@ -22,7 +22,7 @@ index ff57854dea40de28868e023804b904514cda8fbd..ad03f2193fc9a8e655cc71eaa6ac4572
          }
  
          if (!this.level().isClientSide() || this.isLocalInstanceAuthoritative()) {
-@@ -3965,6 +3965,27 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+@@ -3965,6 +3965,34 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
      protected void serverAiStep() {
      }
  
@@ -30,8 +30,15 @@ index ff57854dea40de28868e023804b904514cda8fbd..ad03f2193fc9a8e655cc71eaa6ac4572
 +    // A grounded mob with no movement input, no horizontal velocity and solid ground below ends travel() exactly
 +    // where it started (gravity is cancelled by the floor). Skip the friction/gravity/collision sweep in that case.
 +    // Block effects still apply (applyEffectsFromBlocks falls back to oldPosition -> position).
++    // Players standing still on the ground: their position comes from the client, and server-side travel only
++    // re-applies gravity into the floor.
++    private boolean pulse$isIdlePlayerCandidate() {
++        return this instanceof net.minecraft.server.level.ServerPlayer player
++            && !player.getAbilities().flying && !player.isSwimming() && !player.isSleeping() && !player.isSpectator();
++    }
++
 +    private boolean pulse$canSkipIdleTravel(final Vec3 input) {
-+        if (!dev.pulsemc.pulse.ConfigManager.skipIdleTravel || !(this instanceof Mob) || !this.onGround()
++        if (!dev.pulsemc.pulse.ConfigManager.skipIdleTravel || !(this instanceof Mob || this.pulse$isIdlePlayerCandidate()) || !this.onGround()
 +            || input.x != 0.0 || input.y != 0.0 || input.z != 0.0 || this.jumping) {
 +            return false;
 +        }

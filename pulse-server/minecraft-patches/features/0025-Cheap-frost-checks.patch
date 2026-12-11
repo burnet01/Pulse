@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:47:08 -0600
+Subject: [PATCH] Cheap frost checks
+
+Every living entity looked up its movement speed attribute and the
+powder_snow modifier (removeFrost), then the block below it (tryAddFrost),
+every tick. The slowdown is a transient modifier only tryAddFrost adds, so
+track whether it was added and skip the lookup otherwise, and skip the block
+lookup when the entity is not frozen. performance.entities.cheap-checks
+(default true).
+
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 9e4f0ea4a09e4a0228c7390720aae40819a950a5..e9cb350b77db63e01ec10e0cbf7a2399df768682 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -545,7 +545,14 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         return 0.0F;
+     }
+ 
++    // Pulse start - Cheap frost checks
++    // The powder snow slowdown is a transient modifier only tryAddFrost adds, so remember whether it was added
++    // instead of looking it up every tick, and skip the block lookup when the entity is not frozen at all.
++    private boolean pulse$frostApplied;
++    // Pulse end - Cheap frost checks
++
+     protected void removeFrost() {
++        if (dev.pulsemc.pulse.ConfigManager.cheapEntityChecks) { if (!this.pulse$frostApplied) return; this.pulse$frostApplied = false; } // Pulse - Cheap frost checks
+         AttributeInstance attribute = this.getAttribute(Attributes.MOVEMENT_SPEED);
+         if (attribute != null) {
+             if (attribute.getModifier(SPEED_MODIFIER_POWDER_SNOW_ID) != null) {
+@@ -555,6 +562,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+     }
+ 
+     protected void tryAddFrost() {
++        if (dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.getTicksFrozen() <= 0) return; // Pulse - Cheap frost checks
+         if (!this.getBlockStateOnLegacy().isAir()) {
+             int ticksFrozen = this.getTicksFrozen();
+             if (ticksFrozen > 0) {
+@@ -565,6 +573,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+ 
+                 float f = -0.05F * this.getPercentFrozen();
+                 attribute.addTransientModifier(new AttributeModifier(SPEED_MODIFIER_POWDER_SNOW_ID, f, AttributeModifier.Operation.ADD_VALUE));
++                this.pulse$frostApplied = true; // Pulse - Cheap frost checks
+             }
+         }
+     }

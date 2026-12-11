@@ -351,7 +351,9 @@ public class PulseBuffer implements NetworkBuffer {
         listener.connection.send(packet, listenerCb, false);
         int count = bufferedCount.incrementAndGet();
 
-        if (getPendingBytes() > (ConfigManager.maxBatchBytes - ConfigManager.safetyMargin)) {
+        // Reading the channel's pending byte count touches state the IO thread keeps updating; sample it every
+        // 32 packets instead of on every packet.
+        if ((count & 31) == 0 && getPendingBytes() > (ConfigManager.maxBatchBytes - ConfigManager.safetyMargin)) {
             flush(FlushReason.LIMIT_BYTES);
             return;
         }

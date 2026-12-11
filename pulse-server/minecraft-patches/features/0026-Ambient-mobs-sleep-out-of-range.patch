@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:47:55 -0600
+Subject: [PATCH] Ambient mobs sleep out of range
+
+Paper grants 100 ticks of activation immunity to any entity that is airborne
+or still moving horizontally. Bats never land and fish/squid never stop
+swimming, so every one of them ticked fully at any distance from players
+(bats were ~3% and schooling fish ~2.4% of a 100-player tick). Skip those
+immunities for ambient creatures, and for water mobs while in water, so they
+go inactive outside their activation range. Other immunities (fire, hurt,
+targets, effects, wakeups) still apply. performance.entities.ambient-sleep
+(default true).
+
+diff --git a/io/papermc/paper/entity/activation/ActivationRange.java b/io/papermc/paper/entity/activation/ActivationRange.java
+index 98cd58f6ae8f7eac825c09b98c95915c4dca2e51..cb7513613e22eb5d64c1d5c4524a9163b4bd4cca 100644
+--- a/io/papermc/paper/entity/activation/ActivationRange.java
++++ b/io/papermc/paper/entity/activation/ActivationRange.java
+@@ -314,11 +314,19 @@ public final class ActivationRange {
+         if ((entity.activationType != ActivationType.WATER && entity.isInWater() && entity.isPushedByFluid())) {
+             return 100;
+         }
++        // Pulse start - Ambient mobs sleep out of range
++        // Bats never land and fish never stop swimming, so the airborne/moving immunity below kept every one of them
++        // fully ticking at any distance. Let them go inactive like everything else (fish only while in water).
++        final boolean pulseAmbient = dev.pulsemc.pulse.ConfigManager.ambientSleep
++            && (entity instanceof net.minecraft.world.entity.ambient.AmbientCreature
++                || (entity.activationType == ActivationType.WATER && entity.isInWater()));
++        if (!pulseAmbient)
++        // Pulse end - Ambient mobs sleep out of range
+         if (!entity.onGround() || entity.getDeltaMovement().horizontalDistanceSqr() > 9.999999747378752E-6D) {
+             return 100;
+         }
+         if (!(entity instanceof final AbstractArrow arrow)) {
+-            if ((!entity.onGround() && !isEntityThatFlies(entity))) {
++            if ((!entity.onGround() && !isEntityThatFlies(entity) && !pulseAmbient)) { // Pulse - Ambient mobs sleep out of range
+                 return 10;
+             }
+         } else if (!arrow.isInGround()) {

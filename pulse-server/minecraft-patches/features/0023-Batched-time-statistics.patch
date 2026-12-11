@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:43:23 -0600
+Subject: [PATCH] Batched time statistics
+
+Play time, total world time, time since death, time since rest and crouch
+time were each awarded every tick per player: a statistic lookup and map
+writes, five times per player per tick. None of them fire Bukkit events
+(CraftBukkit skips them as too spammy), so count them in fields and add them
+to the statistics every second, before player data is saved, and drop the
+pending count when the stat is reset. performance.players.batch-time-statistics
+(default true).
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 905efcb7aca461e31cdf1715b0e04ecd2a6bb84b..dac2253ea9f6a7aa4fe7bcec18ea975e32421b27 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -812,6 +812,33 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         }
+     }
+ 
++    // Pulse start - Batched time statistics
++    // Play time, world time, time since death/rest and crouch time were each awarded every tick (a statistic lookup
++    // and map writes, five times per player per tick). None of them fire Bukkit events, so count them here and add
++    // them to the statistics every second and before the player's data is saved.
++    private int pulse$playTime, pulse$sinceDeath, pulse$crouchTime, pulse$sinceRest;
++
++    public void pulse$flushTimeStats() {
++        if (this.pulse$playTime != 0) {
++            this.awardStat(Stats.PLAY_TIME, this.pulse$playTime);
++            this.awardStat(Stats.TOTAL_WORLD_TIME, this.pulse$playTime);
++            this.pulse$playTime = 0;
++        }
++        if (this.pulse$sinceDeath != 0) {
++            this.awardStat(Stats.TIME_SINCE_DEATH, this.pulse$sinceDeath);
++            this.pulse$sinceDeath = 0;
++        }
++        if (this.pulse$crouchTime != 0) {
++            this.awardStat(Stats.CROUCH_TIME, this.pulse$crouchTime);
++            this.pulse$crouchTime = 0;
++        }
++        if (this.pulse$sinceRest != 0) {
++            this.awardStat(Stats.TIME_SINCE_REST, this.pulse$sinceRest);
++            this.pulse$sinceRest = 0;
++        }
++    }
++    // Pulse end - Batched time statistics
++
+     // Pulse start - Throttle player waypoint updates
+     public boolean pulse$waypointDirty;
+ 
+@@ -842,6 +869,15 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+                 }
+ 
+                 this.foodData.tick(this);
++                // Pulse start - Batched time statistics
++                if (dev.pulsemc.pulse.ConfigManager.batchTimeStats) {
++                    this.pulse$playTime++;
++                    if (this.isAlive()) this.pulse$sinceDeath++;
++                    if (this.isDiscrete()) this.pulse$crouchTime++;
++                    if (!this.isSleeping()) this.pulse$sinceRest++;
++                    if ((this.tickCount + this.getId()) % 20 == 0) this.pulse$flushTimeStats();
++                } else {
++                // Pulse end - Batched time statistics
+                 this.awardStat(Stats.PLAY_TIME);
+                 this.awardStat(Stats.TOTAL_WORLD_TIME);
+                 if (this.isAlive()) {
+@@ -855,6 +891,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+                 if (!this.isSleeping()) {
+                     this.awardStat(Stats.TIME_SINCE_REST);
+                 }
++                } // Pulse - Batched time statistics
+             }
+ 
+             for (int i = 0; i < this.getInventory().getContainerSize(); i++) {
+@@ -2115,6 +2152,10 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+     @Override
+     public void resetStat(Stat<?> stat) {
++        // Pulse start - Batched time statistics
++        if (stat == Stats.CUSTOM.get(Stats.TIME_SINCE_DEATH)) this.pulse$sinceDeath = 0;
++        else if (stat == Stats.CUSTOM.get(Stats.TIME_SINCE_REST)) this.pulse$sinceRest = 0;
++        // Pulse end - Batched time statistics
+         this.stats.setValue(this, stat, 0);
+         this.level().getCraftServer().getScoreboardManager().forAllObjectives(stat, this, ScoreAccess::reset); // CraftBukkit - Get our scores instead
+     }
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index a2d38e326c99ef8f74f856cf360fab4c84e339f2..02876df74cb6f16cf1b6abf8ae2a02abae0e362a 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -415,6 +415,7 @@ public abstract class PlayerList {
+         if (!player.getBukkitEntity().isPersistent()) return; // CraftBukkit
+         player.lastSave = MinecraftServer.currentTick; // Paper - Incremental chunk and player saving
+         this.playerIo.save(player);
++        player.pulse$flushTimeStats(); // Pulse - Batched time statistics
+         ServerStatsCounter serverStatsCounter = player.getStats(); // CraftBukkit
+         if (serverStatsCounter != null) {
+             serverStatsCounter.save();

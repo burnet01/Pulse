@@ -31,7 +31,7 @@ index 210d6c9562380edfacaec89a75a0d508635cd455..5f0585b89d69c21817d7bd1941b09be0
              }
          }
 diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
-index 1a6da393cf83c86d24085ecf6aa4c523fde1c3b7..362776b48a4cadc9e5757afac6be3f1e53a531bc 100644
+index 1a6da393cf83c86d24085ecf6aa4c523fde1c3b7..905efcb7aca461e31cdf1715b0e04ecd2a6bb84b 100644
 --- a/net/minecraft/server/level/ServerPlayer.java
 +++ b/net/minecraft/server/level/ServerPlayer.java
 @@ -812,7 +812,27 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
@@ -42,7 +42,7 @@ index 1a6da393cf83c86d24085ecf6aa4c523fde1c3b7..362776b48a4cadc9e5757afac6be3f1e
 +    public boolean pulse$waypointDirty;
 +
 +    private void pulse$flushWaypoints() {
-+        if (!this.pulse$waypointDirty || this.isRemoved() || this.connection == null
++        if (!this.pulse$waypointDirty || !dev.pulsemc.pulse.ConfigManager.locatorBar || this.isRemoved() || this.connection == null
 +            || (this.tickCount + this.getId()) % dev.pulsemc.pulse.ConfigManager.waypointUpdateInterval != 0) {
 +            return;
 +        }
@@ -63,7 +63,7 @@ index 1a6da393cf83c86d24085ecf6aa4c523fde1c3b7..362776b48a4cadc9e5757afac6be3f1e
              if (valid && !this.isSpectator() || !this.touchingUnloadedChunk()) { // Paper - don't tick dead players that are not in the world currently (pending respawn)
                  super.tick();
 diff --git a/net/minecraft/server/waypoints/ServerWaypointManager.java b/net/minecraft/server/waypoints/ServerWaypointManager.java
-index 471e558a609c9e457720660b90fe57322b860461..2d8b9d0db5c0f8ae3f2fb495ec1f0f85f785fbf0 100644
+index 471e558a609c9e457720660b90fe57322b860461..a204b612f5e94d3743eff311a1dade45f5e21256 100644
 --- a/net/minecraft/server/waypoints/ServerWaypointManager.java
 +++ b/net/minecraft/server/waypoints/ServerWaypointManager.java
 @@ -18,7 +18,34 @@ import net.minecraft.world.waypoints.WaypointTransmitter;
@@ -242,7 +242,15 @@ index 471e558a609c9e457720660b90fe57322b860461..2d8b9d0db5c0f8ae3f2fb495ec1f0f85
      }
  
      public void remakeConnections(WaypointTransmitter waypoint) {
-@@ -109,10 +199,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+@@ -102,6 +192,7 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+     }
+ 
+     private static boolean isLocatorBarEnabledFor(ServerPlayer player) {
++        if (!dev.pulsemc.pulse.ConfigManager.locatorBar) return false; // Pulse - Optimize waypoint manager
+         return player.level().getGameRules().get(GameRules.LOCATOR_BAR);
+     }
+ 
+@@ -109,10 +200,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
          if (player != waypoint) {
              if (isLocatorBarEnabledFor(player)) {
                  waypoint.makeWaypointConnectionWith(player).ifPresentOrElse(connection -> {
@@ -255,7 +263,7 @@ index 471e558a609c9e457720660b90fe57322b860461..2d8b9d0db5c0f8ae3f2fb495ec1f0f85
                      if (connection != null) {
                          connection.disconnect();
                      }
-@@ -121,6 +211,19 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+@@ -121,6 +212,19 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
          }
      }
  
@@ -275,7 +283,7 @@ index 471e558a609c9e457720660b90fe57322b860461..2d8b9d0db5c0f8ae3f2fb495ec1f0f85
      private void updateConnection(ServerPlayer player, WaypointTransmitter waypoint, WaypointTransmitter.Connection connection) {
          if (player != waypoint) {
              if (isLocatorBarEnabledFor(player)) {
-@@ -129,10 +232,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
+@@ -129,10 +233,10 @@ public class ServerWaypointManager implements WaypointManager<WaypointTransmitte
                  } else {
                      waypoint.makeWaypointConnectionWith(player).ifPresentOrElse(connection1 -> {
                          connection1.connect();
@@ -312,3 +320,47 @@ index f8e8a1ec4e7fac221bace1f3b0f3ec9b1a59c890..5f1cc872e7853e4a0e7683933380a4aa
                      serverLevel.getWaypointManager().updatePlayer(serverPlayer);
                  }
              }
+diff --git a/net/minecraft/world/waypoints/WaypointTransmitter.java b/net/minecraft/world/waypoints/WaypointTransmitter.java
+index df85e70a7a2bb2591cab7879b9910f6aa60ad166..e2874ec23cd27def17b306c42a4267f3d8d34a8f 100644
+--- a/net/minecraft/world/waypoints/WaypointTransmitter.java
++++ b/net/minecraft/world/waypoints/WaypointTransmitter.java
+@@ -38,6 +38,21 @@ public interface WaypointTransmitter extends Waypoint {
+         // Paper end - rewrite chunk system
+     }
+ 
++    // Pulse start - Optimize waypoint manager
++    // Vanilla updates connections on every move, so a source more than 1 block (or chunk) away from the last sent
++    // position means a teleport and the connection is rebuilt. With throttled updates players legitimately move
++    // further between updates; scale the threshold so only real teleports rebuild the connection.
++    static int pulse$blockBreakDistance() {
++        final int interval = dev.pulsemc.pulse.ConfigManager.waypointUpdateInterval;
++        return interval > 1 ? interval * 8 : 1;
++    }
++
++    static int pulse$chunkBreakDistance() {
++        final int interval = dev.pulsemc.pulse.ConfigManager.waypointUpdateInterval;
++        return interval > 1 ? Math.max(1, interval / 2) : 1;
++    }
++    // Pulse end - Optimize waypoint manager
++
+     static boolean isReallyFar(LivingEntity entity, ServerPlayer player) {
+         return entity.distanceTo(player) > 332.0F;
+     }
+@@ -47,7 +62,7 @@ public interface WaypointTransmitter extends Waypoint {
+ 
+         @Override
+         default boolean isBroken() {
+-            return this.distanceManhattan() > 1;
++            return this.distanceManhattan() > pulse$blockBreakDistance(); // Pulse - Optimize waypoint manager
+         }
+     }
+ 
+@@ -56,7 +71,7 @@ public interface WaypointTransmitter extends Waypoint {
+ 
+         @Override
+         default boolean isBroken() {
+-            return this.distanceChessboard() > 1;
++            return this.distanceChessboard() > pulse$chunkBreakDistance(); // Pulse - Optimize waypoint manager
+         }
+     }
+ 

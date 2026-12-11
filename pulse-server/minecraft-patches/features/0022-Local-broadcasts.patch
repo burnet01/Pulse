@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 08:40:56 -0600
+Subject: [PATCH] Local broadcasts
+
+PlayerList.broadcast (sounds, level events, explosions) looped over every
+player on the server and did a canSee lookup for each before the distance
+check, for every event: O(players^2) in fights. For radii up to 150 blocks
+only test the players in the position chunk's GENERAL_SMALL nearby-player
+list (10 chunk square radius, so every player within 160 blocks), and test
+distance before canSee. Same recipients.
+
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 7a9a37a630ea68328512c1a80bdaaefdd2253b9c..a2d38e326c99ef8f74f856cf360fab4c84e339f2 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -961,6 +961,34 @@ public abstract class PlayerList {
+     }
+ 
+     public void broadcast(@Nullable Player except, double x, double y, double z, double radius, ResourceKey<Level> dimension, Packet<?> packet) {
++        // Pulse start - Local broadcasts
++        // Sounds and effects looped over every player on the server (with a canSee lookup each) for every event:
++        // O(players^2) in fights. Within 150 blocks every candidate is in the position chunk's GENERAL_SMALL
++        // nearby-player list (10 chunk square radius), and the cheap distance test now runs before canSee.
++        if (radius <= 150.0) {
++            final ServerLevel level = this.server.getLevel(dimension);
++            if (level != null) {
++                final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk tracked = level.moonrise$getNearbyPlayers().getChunk(net.minecraft.util.Mth.floor(x) >> 4, net.minecraft.util.Mth.floor(z) >> 4);
++                final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> nearby = tracked == null ? null : tracked.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_SMALL);
++                if (nearby != null) {
++                    final double radiusSq = radius * radius;
++                    final ServerPlayer[] raw = nearby.getRawDataUnchecked();
++                    for (int i = 0, len = nearby.size(); i < len; ++i) {
++                        final ServerPlayer serverPlayer = raw[i];
++                        if (serverPlayer == except) {
++                            continue;
++                        }
++                        final double d = x - serverPlayer.getX(), d1 = y - serverPlayer.getY(), d2 = z - serverPlayer.getZ();
++                        if (d * d + d1 * d1 + d2 * d2 < radiusSq
++                            && (except == null || serverPlayer.getBukkitEntity().canSee(except.getBukkitEntity()))) {
++                            serverPlayer.connection.send(packet);
++                        }
++                    }
++                }
++                return;
++            }
++        }
++        // Pulse end - Local broadcasts
+         for (int i = 0; i < this.players.size(); i++) {
+             ServerPlayer serverPlayer = this.players.get(i);
+             // CraftBukkit start - Test if player receiving packet can see the source of the packet
