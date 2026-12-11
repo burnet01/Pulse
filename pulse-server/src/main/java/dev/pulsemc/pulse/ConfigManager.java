@@ -68,12 +68,15 @@ public class ConfigManager {
     public static int idlePlayerInterval = 4;
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
+    public static boolean skipZeroMovement = true;
     public static int pickupInterval = 2;
     public static boolean playerFootsteps = true;
     public static boolean leafDecay = true;
     public static boolean sleepIdleBlockEntities = true;
     public static boolean asyncPlayerSaves = true;
     public static volatile boolean parallelWorldTicking = false;
+    public static boolean asyncPathfinding = true;
+    public static int asyncPathThreads = 0;
     public static int parallelWorldThreads = 0;
     public static boolean lagShieldEnabled = true;
     public static double lagShieldLowerAbove = 45.0;
@@ -341,6 +344,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Step seconds must be >= 1! Provided: %s").get();
             lagShieldRestoreAfterSeconds = new Setting<>(config, "lag-shield.restore-after-seconds", 60).validateType(Integer.class)
                     .validate(val -> val >= 0, "Restore seconds must be >= 0! Provided: %s").get();
+            asyncPathfinding = new Setting<>(config, "performance.mobs.async-pathfinding.enabled", true).validateType(Boolean.class).get();
+            asyncPathThreads = new Setting<>(config, "performance.mobs.async-pathfinding.threads", 0).validateType(Integer.class)
+                    .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
             parallelWorldTicking = new Setting<>(config, "parallel-world-ticking.enabled", false).validateType(Boolean.class).get();
             parallelWorldThreads = new Setting<>(config, "parallel-world-ticking.threads", 0).validateType(Integer.class)
                     .validate(val -> val >= 0, "Threads must be >= 0! Provided: %s").get();
@@ -367,6 +373,7 @@ public class ConfigManager {
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Pickup interval must be >= 1! Provided: %s")
                     .get();
+            skipZeroMovement = new Setting<>(config, "performance.entities.skip-zero-movement", true).validateType(Boolean.class).get();
             tntMerge = new Setting<>(config, "performance.entities.merge-tnt", true)
                     .validateType(Boolean.class)
                     .get();
@@ -691,6 +698,12 @@ public class ConfigManager {
               mobs:
                 # Send mob footstep sounds to nearby players.
                 footstep-sounds: true
+                # Mob path searches (A*) run on background threads and the path is applied on the mob's next tick,
+                # so a mob may start walking a tick or two later. Brain-based mobs (villagers, piglins) and plugin
+                # path requests stay synchronous. threads: 0 = auto (cores / 3, max 4).
+                async-pathfinding:
+                  enabled: true
+                  threads: 0
                 # vanilla - mobs behave normally.
                 # no-ai   - mobs have no goals, pathfinding, targeting or brains (like Bukkit setAware(false)), but
                 #           still have physics: gravity, knockback, water, and they can still float.
@@ -714,6 +727,8 @@ public class ConfigManager {
                 # Cannon optimization: TNT that ends up in exactly the same state (position, motion, fuse) is merged
                 # into one entity that explodes once per merged TNT. Same blasts and timing; far fewer entities.
                 merge-tnt: true
+                # Entities that are not moving at all skip the whole collision pass (from VMP). Same result.
+                skip-zero-movement: true
                 # Mobs look for their nearest player to decide despawning once every this many ticks (staggered)
                 # instead of every tick. The random far-away despawn chance is scaled to keep the same rate. 1 = vanilla.
                 despawn-check-interval: 4

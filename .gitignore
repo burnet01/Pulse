@@ -20,3 +20,4 @@ upstream
 /bench/run
 /bench/plugin/build
 bench/results.txt
+*.hprof
