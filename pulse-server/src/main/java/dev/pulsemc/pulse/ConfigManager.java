@@ -72,6 +72,14 @@ public class ConfigManager {
     public static boolean playerFootsteps = true;
     public static boolean leafDecay = true;
     public static boolean sleepIdleBlockEntities = true;
+    public static boolean asyncPlayerSaves = true;
+    public static boolean lagShieldEnabled = true;
+    public static double lagShieldLowerAbove = 45.0;
+    public static double lagShieldRestoreBelow = 30.0;
+    public static int lagShieldMinSimulation = 4;
+    public static int lagShieldMinView = 5;
+    public static int lagShieldStepSeconds = 15;
+    public static int lagShieldRestoreAfterSeconds = 60;
     public static int memoryReleaseIdleMinutes = 5;
     // min-delay, max-delay, spawn-count, max-nearby-entities, required-player-range, spawn-range; -1 = keep the spawner's own
     public static int[] spawnerValues = {-1, -1, -1, -1, -1, -1};
@@ -288,6 +296,52 @@ public class ConfigManager {
             }
             spawnerValues = newSpawnerValues;
             ++spawnerGeneration;
+            // Hub mode
+            dev.pulsemc.pulse.api.hub.PulseHub.setEnabled(new Setting<>(config, "hub.enabled", true)
+                    .validateType(Boolean.class)
+                    .get());
+            dev.pulsemc.pulse.api.hub.PulseHub.setMaxVisiblePlayers(new Setting<>(config, "hub.max-visible-players", 150)
+                    .validateType(Integer.class)
+                    .get());
+            final java.util.List<dev.pulsemc.pulse.api.hub.PulseHub.Area> hubAreas = new java.util.ArrayList<>();
+            for (final String entry : config.getStringList("hub.areas")) {
+                final String[] parts = entry.split(":", 2);
+                final String world = parts[0].trim();
+                if (world.isEmpty()) {
+                    continue;
+                }
+                if (parts.length == 1) {
+                    hubAreas.add(new dev.pulsemc.pulse.api.hub.PulseHub.Area(world, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY));
+                    continue;
+                }
+                final String[] c = parts[1].split(",");
+                if (c.length != 4) {
+                    System.err.println("[Pulse] Invalid hub area '" + entry + "', expected world:x1,z1,x2,z2 or world");
+                    continue;
+                }
+                try {
+                    final double x1 = Double.parseDouble(c[0].trim()), z1 = Double.parseDouble(c[1].trim());
+                    final double x2 = Double.parseDouble(c[2].trim()), z2 = Double.parseDouble(c[3].trim());
+                    hubAreas.add(new dev.pulsemc.pulse.api.hub.PulseHub.Area(world, Math.min(x1, x2), Math.min(z1, z2), Math.max(x1, x2), Math.max(z1, z2)));
+                } catch (final NumberFormatException exception) {
+                    System.err.println("[Pulse] Invalid hub area '" + entry + "', expected world:x1,z1,x2,z2 or world");
+                }
+            }
+            dev.pulsemc.pulse.api.hub.PulseHub.setConfigAreas(hubAreas);
+            lagShieldEnabled = new Setting<>(config, "lag-shield.enabled", true).validateType(Boolean.class).get();
+            lagShieldLowerAbove = ((Number) new Setting<Object>(config, "lag-shield.lower-above-mspt", 45.0).validateType(Number.class).get()).doubleValue();
+            lagShieldRestoreBelow = ((Number) new Setting<Object>(config, "lag-shield.restore-below-mspt", 30.0).validateType(Number.class).get()).doubleValue();
+            lagShieldMinSimulation = new Setting<>(config, "lag-shield.min-simulation-distance", 4).validateType(Integer.class)
+                    .validate(val -> val >= 2, "Min simulation distance must be >= 2! Provided: %s").get();
+            lagShieldMinView = new Setting<>(config, "lag-shield.min-view-distance", 5).validateType(Integer.class)
+                    .validate(val -> val >= 2, "Min view distance must be >= 2! Provided: %s").get();
+            lagShieldStepSeconds = new Setting<>(config, "lag-shield.step-seconds", 15).validateType(Integer.class)
+                    .validate(val -> val >= 1, "Step seconds must be >= 1! Provided: %s").get();
+            lagShieldRestoreAfterSeconds = new Setting<>(config, "lag-shield.restore-after-seconds", 60).validateType(Integer.class)
+                    .validate(val -> val >= 0, "Restore seconds must be >= 0! Provided: %s").get();
+            asyncPlayerSaves = new Setting<>(config, "performance.players.async-data-saves", true)
+                    .validateType(Boolean.class)
+                    .get();
             sleepIdleBlockEntities = new Setting<>(config, "performance.block-entities.sleep-idle", true)
                     .validateType(Boolean.class)
                     .get();
@@ -499,6 +553,28 @@ public class ConfigManager {
               # Show a countdown bossbar while SOTW is active.
               bossbar: true
 
+            # Lag Shield: when the average tick time (last 5 seconds) reaches lower-above-mspt, simulation distance and
+            # then view distance are lowered by 1 every step-seconds, down to the minimums. After the server has stayed
+            # below restore-below-mspt for restore-after-seconds, they are raised back one step at a time.
+            lag-shield:
+              enabled: true
+              lower-above-mspt: 45.0
+              restore-below-mspt: 30.0
+              min-simulation-distance: 4
+              min-view-distance: 5
+              step-seconds: 15
+              restore-after-seconds: 60
+
+            # Hub mode: inside hub areas, each player only sees their nearest max-visible-players other players
+            # (recomputed every second). A packed spawn normally costs players x players; with a cap it costs
+            # players x cap. Players outside hub areas are not affected. Plugins can add areas with the PulseHub API.
+            hub:
+              enabled: true
+              max-visible-players: 150
+              # Each entry is "world" (the whole world) or "world:x1,z1,x2,z2" (a box). Empty = no hub areas.
+              # Example: ["world:-100,-100,100,100", "lobby"]
+              areas: []
+
             # Return unused memory to the OS: when no players have been online for this many minutes, Pulse runs one
             # garbage collection so the JVM can shrink its heap. Only works when -Xms is lower than -Xmx (with
             # -Xms = -Xmx the JVM keeps everything it reserved). 0 = off.
@@ -649,6 +725,9 @@ public class ConfigManager {
                 # Players look for items/xp/arrows to pick up every this many ticks (staggered) instead of every
                 # tick. 1 = vanilla.
                 pickup-interval: 2
+                # Write player data files (.dat) on a background thread. The data is still captured on the main
+                # thread; quick rejoins read the not-yet-written copy, and shutdown waits for all writes.
+                async-data-saves: true
                 # Send player footstep sounds to nearby players. Each step goes to every player within 16 blocks;
                 # in big crowds this is ~6% of tick time at 300 players. false = no footsteps (vibrations still work).
                 footstep-sounds: true
