@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 17:43:00 -0600
+Subject: [PATCH] Keep outbox reservations across short tail batches
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index f0fffc157ad88d2fcd36715a381ecbf75d6b7b29..b29646b89b7b37519e334e781e700280a903c8b7 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -471,6 +471,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     private static final int PULSE_MAX_REUSABLE_BATCH = 4096;
+     private final java.util.concurrent.atomic.AtomicReference<java.util.ArrayList<Object>> pulse$spareOutbox =
+         new java.util.concurrent.atomic.AtomicReference<>();
++    private int pulse$outboxCapacity = 16;
+ 
+     public boolean pulse$hasOutbox() {
+         return !this.pulse$outbox.isEmpty();
+@@ -501,9 +502,16 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         final boolean reuse = dev.pulsemc.pulse.ConfigManager.reuseOutboxBatches;
+         final java.util.ArrayList<Object> spare = reuse ? this.pulse$spareOutbox.getAndSet(null) : null;
+         final int predicted = Math.max(16, batch.size() + (batch.size() >> 1));
+-        final int capacity = reuse ? Math.min(PULSE_MAX_REUSABLE_BATCH, predicted) : predicted;
++        int capacity = reuse ? Math.min(PULSE_MAX_REUSABLE_BATCH, predicted) : predicted;
++        final boolean reserve = reuse && dev.pulsemc.pulse.ConfigManager.reserveReusedOutboxCapacity;
++        if (reserve) {
++            // Full batches often end with a small tail flush. Keep the recent capacity through that tail.
++            final int previousCapacity = this.pulse$outboxCapacity;
++            capacity = Math.max(capacity, previousCapacity - Math.max(1, previousCapacity >> 5));
++            this.pulse$outboxCapacity = capacity;
++        }
+         if (spare != null) {
+-            if (dev.pulsemc.pulse.ConfigManager.reserveReusedOutboxCapacity) {
++            if (reserve) {
+                 spare.ensureCapacity(capacity);
+             }
+             this.pulse$outbox = spare;

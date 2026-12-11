@@ -10,6 +10,8 @@ The goal is now **1000 players at 20 TPS, at about 10 to 15 MSPT**.
 
 The p65 build held 20 TPS with **500 bots in one uncapped crowd at 17.93 MSPT**. Both full windows held all 500 connections. The worst full-window p95 was 35.84 MSPT. Test settings were G1, AC power, simulation distance 6, Lag Shield off, and frozen mob AI. This is a separate workload from the 19.69 MSPT spread test.
 
+The p66 run with pickup indexing and in-place framing averaged **18.67 MSPT**, with 20 TPS and no kicks. The worst full-window p95 was 33.40 MSPT. This run did not demonstrate a lower average. Direct buffer allocation was present in a smaller share of sampled Netty stacks (17% versus 24%), while total Netty samples increased.
+
 - Patch 0078 adds opt-in `performance.network.in-place-packet-framing`. The encoder reserves header space so small packets can reuse the same buffer through compression and length framing. The fallback still handles large, shared, and read-only buffers. A Netty EmbeddedChannel check passed 192 byte-for-byte cases.
 - Patch 0079 adds `performance.players.index-touch-candidates`, enabled by default. Pickup scans omit exact vanilla server-player entries, whose touch handler is empty. Other entities keep their scan order.
 - Patch 0080 keeps recent outbox capacity across short final batches under the existing `performance.network.reserve-reused-outbox-capacity` toggle.
