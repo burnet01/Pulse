@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 09:27:15 -0600
+Subject: [PATCH] Skip redundant tracker set operations
+
+The 100-player crowd profile attributes 0.70% of server-thread samples to adding watchers in updatePlayer and another 3.24% to removing them. The existing cheap entity checks already test membership before checking plugin visibility. Return directly for a visible pair that is already tracked, and skip removal for an empty watcher set.
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 6da643e8650775ce8655670c61077e275b5afed1..09a6b875fb730d08f7a22210bba77ab082002009 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1428,7 +1428,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 // CraftBukkit start - respect vanish API
+                 // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
+                 // so an already tracked pair only needs the visibility check when it is first added.
+-                if (flag && !(dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.seenBy.contains(player.connection)) && !player.getBukkitEntity().canSee(this.entity.getBukkitEntity())) { // Paper - only consider hits
++                if (flag && dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.seenBy.contains(player.connection)) {
++                    // Pulse - Skip redundant tracker set operations: already visible and already paired.
++                    return;
++                }
++                if (flag && !player.getBukkitEntity().canSee(this.entity.getBukkitEntity())) { // Paper - only consider hits
+                     flag = false;
+                 }
+                 // CraftBukkit end
+@@ -1446,7 +1450,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                         // Paper end - entity tracking events
+                         this.serverEntity.onPlayerAdd(); // Paper - fix desync when a player is added to the tracker
+                     }
+-                } else {
++                } else if (!this.seenBy.isEmpty()) { // Pulse - Skip redundant tracker set operations
+                     this.removePlayer(player);
+                 }
+             }
