@@ -23,18 +23,19 @@ index c5d4566779d49066168f082c4bac3a44e2131dae..51198e71fcdd94a25696e53d0ea1f0ea
  
                  serverLevelData.setLegacyWorldBorderSettings(Optional.empty()); // Paper - rework world loading process
 diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
-index 853bb92c034b6361ff8c55daf52f38a226fdae2c..907e5e8c20a2ff79db049c95af4330287d44e20b 100644
+index 853bb92c034b6361ff8c55daf52f38a226fdae2c..2a649447df50b86c7f1a5ef7ab04dc278b8450ea 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
-@@ -2302,12 +2302,27 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+@@ -2301,13 +2301,28 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+             .findClosestBiome3d(pos, radius, horizontalStep, verticalStep, biomePredicate, this.getChunkSource().randomState().sampler(), this);
      }
  
-     @Override
 +    // Pulse start - Cache world border
 +    // 1.21.11 moved the border into SavedData; every call did a record-keyed HashMap lookup plus an init check.
 +    // It's called from mob spawning, collisions and block lookups thousands of times per tick.
 +    private @Nullable WorldBorder pulse$worldBorder;
 +
+     @Override
      public WorldBorder getWorldBorder() {
 -        WorldBorder worldBorder = this.getDataStorage().computeIfAbsent(WorldBorder.TYPE);
 +        WorldBorder worldBorder = this.pulse$worldBorder;
