@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 01:39:39 -0600
+Subject: [PATCH] Cheaper spawning and random ticks for spread out players
+
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 771470f48a2201a141ee9a1e1dfca8d95b465f85..cc65db7582cc12cb8cbde6a372fecab533811ede 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -173,7 +173,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         java.util.Objects.checkFromToIndex(0, size, raw.length);
+         final int pulseRange = dev.pulsemc.pulse.ConfigManager.randomTickRange; // Pulse - Random tick range
+         for (int i = 0; i < size; ++i) {
+-            world.tickChunk(raw[i], pulseRange > 0 && randomTickSpeed > 0 && !this.pulse$playerWithin(raw[i], pulseRange) ? 0 : randomTickSpeed); // Pulse - Random tick range
++            world.tickChunk(raw[i], pulseRange > 0 && randomTickSpeed > 0 && !this.pulse$randomTicksNear(raw[i], pulseRange) ? 0 : randomTickSpeed); // Pulse - Random tick range
+ 
+             // call mid-tick tasks for chunk system
+             if ((i & 7) == 0) {
+@@ -184,6 +184,19 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+     }
+     // Paper end - chunk tick iteration optimisations
+ 
++    // Pulse start - Cheaper spawning and random ticks for spread out players
++    // Asked for every loaded chunk every tick. Players need seconds to cross a chunk, so keep the answer for about half a second.
++    private boolean pulse$randomTicksNear(final LevelChunk chunk, final int range) {
++        final int tick = net.minecraft.server.MinecraftServer.currentTick;
++        if (tick - chunk.pulse$nearCheckedAt >= 0 && tick - chunk.pulse$nearCheckedAt < 8) {
++            return chunk.pulse$near;
++        }
++        // Spread the checks of chunks that were loaded together over several ticks.
++        chunk.pulse$nearCheckedAt = chunk.pulse$nearCheckedAt == Integer.MIN_VALUE / 2 ? tick - (chunk.locX + chunk.locZ & 7) : tick;
++        return chunk.pulse$near = this.pulse$playerWithin(chunk, range);
++    }
++    // Pulse end - Cheaper spawning and random ticks for spread out players
++
+     // Pulse start - Random tick range
+     // Random ticks (crop/tree growth, grass spread, ...) and snow/ice only run in chunks within this many chunks of a
+     // player instead of the whole simulation distance; far chunks still tick entities, block ticks and lightning.
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 55d6afd1ae4f05067a1d5a203cbda5f990e675db..9f0b86dfeae5c56f6d6fdb976b3d7cca8da58338 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2839,32 +2839,31 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+     public final double pulse$spawnPlayerDistanceSq(final double x, final double y, final double z, final boolean ignoreCreative) {
+         if (dev.pulsemc.pulse.ConfigManager.localSpawnPlayerDistance) {
+             final var nearbyPlayers = this.moonrise$getNearbyPlayers();
+-            final var nearbyType = ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_REALLY_SMALL;
+-            final var nearby = nearbyPlayers.getPlayersByBlock(Mth.floor(x), Mth.floor(z), nearbyType);
+-            if (nearby != null) {
+-                final double radius = ca.spottedleaf.moonrise.common.misc.NearbyPlayers.GENERAL_REALLY_SMALL_AREA_VIEW_DISTANCE_BLOCKS;
+-                final double limitSq = radius * radius;
+-                double nearest = limitSq;
+-                final ServerPlayer[] players = nearby.getRawDataUnchecked();
+-                // Pulse start - Group players by chunk for spawning
+-                final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.PulseGroups groups = nearbyPlayers.pulse$groups();
+-                if (groups != null) {
+-                    nearest = groups.nearestSpawnPlayerSq(x, y, z, limitSq, ignoreCreative);
+-                } else
+-                // Pulse end - Group players by chunk for spawning
+-                for (int i = 0, size = nearby.size(); i < size; ++i) {
++            // Pulse start - Cheaper spawning and random ticks for spread out players
++            // Attempts in caves far below a player used to end in a scan of every player in the world.
++            final var groups = nearbyPlayers.pulse$groups();
++            if (groups != null) {
++                return groups.nearestSpawnPlayerSq(x, y, z, Double.POSITIVE_INFINITY, ignoreCreative);
++            }
++            final var small = nearbyPlayers.getPlayersByBlock(Mth.floor(x), Mth.floor(z), ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_SMALL);
++            if (small != null) {
++                double nearest = Double.POSITIVE_INFINITY;
++                final ServerPlayer[] players = small.getRawDataUnchecked();
++                for (int i = 0, size = small.size(); i < size; ++i) {
+                     final ServerPlayer player = players[i];
+                     final double distance = player.distanceToSqr(x, y, z);
+                     if (distance < nearest && !player.isSpectator() && (!ignoreCreative || !player.isCreative())) {
+                         nearest = distance;
+                     }
+                 }
+-                // Players outside this chunk map cannot be closer than its guaranteed horizontal radius.
+-                if (nearest < limitSq) {
++                // Anyone not in the list is at least 160 blocks away, and spawning only compares with up to 128 blocks.
++                // So past 160 blocks it makes no difference whether somebody else is a little closer.
++                if (nearest != Double.POSITIVE_INFINITY) {
+                     return nearest;
+                 }
+             }
+         }
++        // Pulse end - Cheaper spawning and random ticks for spread out players
+         final Player nearest = this.getNearestPlayer(x, y, z, -1.0, ignoreCreative);
+         return nearest == null ? Double.POSITIVE_INFINITY : nearest.distanceToSqr(x, y, z);
+     }
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index 1d25768574a36eb22b95e09a8750c4fc42c6e746..e7ffaad9315f67a5352cc8bd1a8a187b29f71738 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -243,6 +243,11 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+     // through ServerChunkCache.onLightUpdate. Both drop the cached packet.
+     public net.minecraft.network.protocol.game.@org.jspecify.annotations.Nullable ClientboundLevelChunkWithLightPacket pulse$sharedPacket;
+ 
++    // Pulse start - Cheaper spawning and random ticks for spread out players
++    public int pulse$nearCheckedAt = Integer.MIN_VALUE / 2;
++    public boolean pulse$near;
++    // Pulse end - Cheaper spawning and random ticks for spread out players
++
+     public void pulse$invalidateSharedPacket() {
+         this.pulse$sharedPacket = null;
+     }
