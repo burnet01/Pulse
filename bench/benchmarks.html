@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pulse benchmarks</title>
+<meta name="claude:search" content="Bar charts of Pulse Minecraft server benchmark results in milliseconds per tick (MSPT): first against best runs by player count, build by build progress at 1000 players, and settings compared on and off. White and vermilion report style with hover details and a data table.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@800&family=Instrument+Sans:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#141210,#f7efeb);--soft:light-dark(#625b57,#b9aca5);--was:light-dark(#a39b96,#83776f);--line:light-dark(#e6e0dc,#352b27);--hot:#ff4a1c}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+.in{max-width:1120px;margin:auto;padding:0 20px}
+h1,h2,.big{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;margin:0}
+h1{font-size:clamp(34px,6vw,52px);max-width:19ch}h2{font-size:30px}
+p{margin:8px 0 0;max-width:68ch;color:var(--soft)}
+header.in{padding-top:36px;padding-bottom:26px}section.in{padding-top:40px;padding-bottom:14px}
+.hero{background:var(--hot);color:#140a06;padding:28px 0 0}
+.hero h2+p,.hero p{color:#140a06}
+#steps{display:grid;grid-template-columns:repeat(7,1fr);gap:clamp(4px,1.2vw,14px);align-items:end;height:310px;margin-top:20px}
+#steps div{display:flex;flex-direction:column;justify-content:end;height:100%;outline-offset:2px}
+#steps i{display:block;background:#140a06;border-radius:4px 4px 0 0}
+#steps b{font-size:clamp(15px,2.4vw,24px)}
+#names{display:grid;grid-template-columns:repeat(7,1fr);gap:clamp(4px,1.2vw,14px);padding:8px 0 22px;font-size:13px;line-height:1.3}
+.key{display:flex;gap:20px;margin:14px 0 4px;font-size:14px}.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px}
+.g{padding:14px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:230px 1fr;gap:4px 20px;align-items:center}
+.g small{display:block;color:var(--soft);font-size:13px}
+.r{display:flex;align-items:center;gap:9px;margin:2px 0;font-size:14px}
+.r i{height:16px;border-radius:0 4px 4px 0;flex:none}.r b{font-size:16px;white-space:nowrap}.r span{color:var(--soft);white-space:nowrap}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 11px;border-radius:6px;font-size:14px;max-width:270px;opacity:0;z-index:5}
+summary{cursor:pointer;min-height:44px;font-weight:600}.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:7px 14px 7px 0;border-bottom:1px solid var(--line)}td:nth-child(n+3){font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid var(--ink)}
+@media(max-width:640px){.g{grid-template-columns:1fr}#steps{height:230px}#names{font-size:13px;overflow-wrap:normal}}
+</style></head><body>
+<header class="in"><h1>1000 spread-out players now tick in 19.7 ms</h1>
+<p>MSPT is the time one server tick takes, so lower is better. Above 50 ms the server drops below 20 TPS. Measured on one laptop, with bots pinned to separate cores.</p></header>
+<div class="hero"><div class="in"><h2>1000 players across three worlds, build by build</h2><p>Average MSPT with mob AI on. The jump at p62 is parallel player ticks.</p><div id="steps"></div><div id="names"></div></div></div>
+<section class="in"><h2>First run against best run</h2><p>Same workload and player count. The best 100-player factions run also used frozen mob AI and the optimized startup settings.</p>
+<div class="key"><span><i style="background:var(--was)"></i>First valid run</span><span><i style="background:var(--hot)"></i>Best run</span></div><div id="best"></div>
+<p>The later 500-player KOTH setup loads more chunks and measured 17.9 to 18.7 ms. There is no valid result yet for 1000 players in one spot: those runs lost connections.</p></section>
+<section class="in"><h2>What each setting did</h2><p>Each pair ran on the same build, except entity culling, which is compared with the build two versions earlier.</p>
+<div class="key"><span><i style="background:var(--was)"></i>Without</span><span><i style="background:var(--hot)"></i>With</span></div><div id="ab"></div></section>
+<section class="in"><details><summary>All numbers shown</summary><div class="scroll"><table><thead><tr><th>Run</th><th>Players</th><th>Average</th><th>Worst p95</th></tr></thead><tbody id="t"></tbody></table></div><p>From bench/results.txt. Worst p95 is the highest of the run's 30-second samples, including the short last one.</p></details></section>
+<div id="tip" role="status"></div>
+<script>{
+const $=i=>document.getElementById(i);
+const R={'ac-base-fac100':[100,11.86,57.83],'ac-p43opt-fac100':[100,3.37,18.98],'ac-base-crowd100':[100,9.82,12.84],'ac-p34-crowd100':[100,4.54,11.69],'hub-off-crowd500':[500,16.20,55.19],'p56-g1-crowd500':[500,12.74,32.51],'p59-3w-spread1000':[1000,31.43,45.02],'p60-3w-spread1000':[1000,32.88,57.08],'p61-3w-spread1000':[1000,31.77,65.33],'p62-3w-parallel-player-spread1000':[1000,21.36,45.24],'p63-3w-parallel-player-spread1000':[1000,22.96,35.56],'p64-3w-narrow-spread1000':[1000,21.05,33.50],'p65-3w-melee-probes-spread1000':[1000,19.69,50.56],'p57-3w-pwtOff':[300,10.60,14.52],'p57-3w-pwtOn':[300,6.80,10.59],'p56-zgc-crowd500':[500,18.83,65.74],'p55-ai-pathfalse-fac300':[300,6.90,10.77],'p55-ai-pathtrue-fac300':[300,7.01,10.40],'p57-cull-fac300':[300,8.57,11.16],'p57-vill-sensOff':[300,12.66,17.63],'p57-vill-sensOn':[300,17.24,29.67],'p65-koth-crowd500-default':[500,17.93,48.69],'p66-koth-crowd500-framing':[500,18.67,36.30]};
+const tip=k=>`tabindex="0" data-k="${k}"`;
+const S=Object.keys(R).filter(k=>/spread1000/.test(k)),N=['Parallel worlds','Repeat','Repeat','Parallel player ticks','Spawning changes','Smaller viewer lists','Async melee paths'];
+$('steps').innerHTML=S.map(k=>`<div ${tip(k)}><b>${R[k][1].toFixed(1)}</b><i style="height:${R[k][1]/38*100}%"></i></div>`).join('');
+$('names').innerHTML=S.map((k,i)=>`<div><b>${k.slice(0,3)}</b><br>${N[i]}</div>`).join('');
+const pair=(id,max,rows)=>$(id).innerHTML=rows.map(([n,d,a,b])=>{const p=Math.round((R[b][1]/R[a][1]-1)*100);return `<div class="g"><div><b>${n}</b><small>${d}</small></div><div>${[a,b].map((k,i)=>`<div class="r" ${tip(k)}><i style="width:${R[k][1]/max*62}%;background:var(--${i?'hot':'was'})"></i><b>${R[k][1].toFixed(2)}</b>${i?`<span>${p>0?'+':'−'}${Math.abs(p)}%</span>`:''}</div>`).join('')}</div></div>`}).join('');
+pair('best',32,[['100 players, factions','mostly idle, some PvP','ac-base-fac100','ac-p43opt-fac100'],['100 players, crowd','all moving and fighting','ac-base-crowd100','ac-p34-crowd100'],['500 players, crowd','one spot, G1','hub-off-crowd500','p56-g1-crowd500'],['1000 players, spread','three worlds','p59-3w-spread1000','p65-3w-melee-probes-spread1000']]);
+pair('ab',20,[['Parallel world ticking','300 players, three worlds','p57-3w-pwtOff','p57-3w-pwtOn'],['G1 instead of ZGC','500 players, crowd','p56-zgc-crowd500','p56-g1-crowd500'],['Async pathfinding','300 players; average is noise, p99 fell 25.3 to 14.8','p55-ai-pathfalse-fac300','p55-ai-pathtrue-fac300'],['Entity culling','300 players; slower, off by default','p55-ai-pathtrue-fac300','p57-cull-fac300'],['Parallel sensors','300 players, 400 villagers; slower, off by default','p57-vill-sensOff','p57-vill-sensOn']]);
+$('t').innerHTML=Object.entries(R).map(([k,v])=>`<tr><td>${k}<td>${v[0]}<td>${v[1].toFixed(2)}<td>${v[2].toFixed(2)}`).join('');
+const T=$('tip'),show=(e,x,y)=>{const v=R[e.dataset.k];T.textContent=`${e.dataset.k}: ${v[1].toFixed(2)} ms average, worst p95 ${v[2].toFixed(1)} ms`;T.style.opacity=1;T.style.left=Math.max(8,Math.min(x+12,innerWidth-280))+'px';T.style.top=Math.min(y+14,innerHeight-80)+'px'};
+addEventListener('pointermove',e=>{const m=e.target.closest?.('[data-k]');m?show(m,e.clientX,e.clientY):T.style.opacity=0});
+addEventListener('focusin',e=>{if(e.target.dataset?.k){const b=e.target.getBoundingClientRect();show(e.target,b.left,b.bottom)}});addEventListener('focusout',()=>T.style.opacity=0);
+}</script></body></html>

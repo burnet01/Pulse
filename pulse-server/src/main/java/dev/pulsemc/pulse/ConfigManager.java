@@ -122,6 +122,7 @@ public class ConfigManager {
     // Performance - Entity tracker
     public static int trackerUpdateInterval = 5;
     public static boolean narrowTrackerViewers = false;
+    public static boolean skipUnusedNearbyList = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
@@ -493,6 +494,9 @@ public class ConfigManager {
             trackerUpdateInterval = new Setting<>(config, "performance.tracker.update-interval", 5)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
+                    .get();
+            skipUnusedNearbyList = new Setting<>(config, "performance.tracker.skip-unused-nearby-list", true)
+                    .validateType(Boolean.class)
                     .get();
             narrowTrackerViewers = new Setting<>(config, "performance.tracker.narrow-nearby-viewers", false)
                     .validateType(Boolean.class)
@@ -938,6 +942,9 @@ public class ConfigManager {
                 # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
                 # 1 = vanilla (every tick).
                 update-interval: 5
+                # Don't maintain the 33 chunk radius nearby-player list, which nothing uses. Makes walking across chunk
+                # borders cheaper and saves memory. Applies to players who join after a change.
+                skip-unused-nearby-list: true
                 # Use the smaller viewer list for entities whose tracking range fits inside it.
                 narrow-nearby-viewers: false
                 # When players move between chunks nearby (but the entity itself barely moved), re-check who can see
