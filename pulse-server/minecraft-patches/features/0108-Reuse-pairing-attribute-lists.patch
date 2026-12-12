@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 02:10:38 -0600
+Subject: [PATCH] Reuse pairing attribute lists
+
+Filtering attributes took 1.62% of p87 mixed60 main thread samples. Cache membership for other viewers and rebuild on creation or replacement. Preserve mutable self lists and fresh packet values. Toggle performance.tracker.reuse-pairing-attributes.
+
+diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
+index ae30362f823ec530224433cb29bcb989221b7b65..828f99de1d176bd32b1160934a7cf644575d0641 100644
+--- a/net/minecraft/server/level/ServerEntity.java
++++ b/net/minecraft/server/level/ServerEntity.java
+@@ -353,7 +353,11 @@ public class ServerEntity {
+         }
+ 
+         if (this.entity instanceof LivingEntity livingEntity) {
+-            Collection<AttributeInstance> syncableAttributes = livingEntity.getAttributes().getSyncableAttributes();
++            // Pulse start - Reuse pairing attribute lists
++            Collection<AttributeInstance> syncableAttributes = dev.pulsemc.pulse.ConfigManager.reusePairingAttributes && this.entity.getId() != player.getId()
++                ? livingEntity.getAttributes().pulse$attributesForViewer()
++                : livingEntity.getAttributes().getSyncableAttributes();
++            // Pulse end - Reuse pairing attribute lists
+             // CraftBukkit start - If sending own attributes send scaled health instead of current maximum health
+             if (this.entity.getId() == player.getId()) {
+                 ((ServerPlayer) this.entity).getBukkitEntity().injectScaledMaxHealth(syncableAttributes, false);
+diff --git a/net/minecraft/world/entity/ai/attributes/AttributeMap.java b/net/minecraft/world/entity/ai/attributes/AttributeMap.java
+index ad6fa4d2598a161395400cf9429792e615e86fb1..ac0dab57fef6fa912884a37c24b761b5ad355e7a 100644
+--- a/net/minecraft/world/entity/ai/attributes/AttributeMap.java
++++ b/net/minecraft/world/entity/ai/attributes/AttributeMap.java
+@@ -45,6 +45,22 @@ public class AttributeMap {
+         return this.attributesToUpdate;
+     }
+ 
++    // Pulse start - Reuse pairing attribute lists
++    private volatile @Nullable List<AttributeInstance> pulse$pairingAttributes;
++
++    // Only membership is cached. Each pairing packet still snapshots the current values and modifiers.
++    public Collection<AttributeInstance> pulse$attributesForViewer() {
++        List<AttributeInstance> cached = this.pulse$pairingAttributes;
++        if (cached == null) {
++            synchronized (this) {
++                cached = List.copyOf(this.getSyncableAttributes());
++                this.pulse$pairingAttributes = cached;
++            }
++        }
++        return cached;
++    }
++    // Pulse end - Reuse pairing attribute lists
++
+     public Collection<AttributeInstance> getSyncableAttributes() {
+         return this.attributes.values().stream().filter(instance -> instance.getAttribute().value().isClientSyncable() && (entity == null || entity.shouldSendAttribute(instance.getAttribute().value()))).collect(Collectors.toList()); // Purpur - Ridables
+     }
+@@ -56,7 +72,9 @@ public class AttributeMap {
+             return existing;
+         }
+         synchronized (this) { // Pulse - Parallel sensor phase: other threads may create a missing instance at once
+-            return this.attributes.computeIfAbsent(attribute, this.pulse$create);
++            final AttributeInstance created = this.attributes.computeIfAbsent(attribute, this.pulse$create);
++            if (created != null) this.pulse$pairingAttributes = null; // Pulse - Reuse pairing attribute lists
++            return created;
+         }
+     }
+ 
+@@ -170,9 +188,10 @@ public class AttributeMap {
+     }
+ 
+     // Paper - start - living entity allow attribute registration
+-    public void registerAttribute(Holder<Attribute> attributeBase) {
++    public synchronized void registerAttribute(Holder<Attribute> attributeBase) { // Pulse - Reuse pairing attribute lists
+         AttributeInstance attributeModifiable = new AttributeInstance(attributeBase, AttributeInstance::getAttribute);
+         attributes.put(attributeBase, attributeModifiable);
++        this.pulse$pairingAttributes = null; // Pulse - Reuse pairing attribute lists
+     }
+     // Paper - end - living entity allow attribute registration
+ 

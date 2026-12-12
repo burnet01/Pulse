@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 02:11:36 -0600
+Subject: [PATCH] Iterate stationary block contacts directly
+
+Stationary contact traversal accounted for 2.6% of p87 server thread samples. Iterate in vanilla order without iterator allocation or division. Toggle performance.entities.direct-stationary-contacts.
+
+diff --git a/net/minecraft/world/level/BlockGetter.java b/net/minecraft/world/level/BlockGetter.java
+index 8a21910fe7ed61c903c4f36fced63b179ace4577..c8afc245b1a95e43ada428e9cd89811fd25f4ce0 100644
+--- a/net/minecraft/world/level/BlockGetter.java
++++ b/net/minecraft/world/level/BlockGetter.java
+@@ -212,6 +212,24 @@ public interface BlockGetter extends LevelHeightAccessor {
+     static boolean forEachBlockIntersectedBetween(Vec3 from, Vec3 to, AABB boundingBox, BlockGetter.BlockStepVisitor visitor) {
+         Vec3 vec3 = to.subtract(from);
+         if (vec3.lengthSqr() < Mth.square(1.0E-5F)) {
++            // Pulse start - Iterate stationary block contacts directly
++            if (dev.pulsemc.pulse.ConfigManager.directStationaryContacts
++                && boundingBox.maxX < Integer.MAX_VALUE && boundingBox.maxY < Integer.MAX_VALUE && boundingBox.maxZ < Integer.MAX_VALUE) {
++                // Match BlockPos.betweenClosed order and reuse one mutable cursor, including early termination.
++                final int minX = Mth.floor(boundingBox.minX), maxX = Mth.floor(boundingBox.maxX);
++                final int minY = Mth.floor(boundingBox.minY), maxY = Mth.floor(boundingBox.maxY);
++                final int minZ = Mth.floor(boundingBox.minZ), maxZ = Mth.floor(boundingBox.maxZ);
++                final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
++                for (int z = minZ; z <= maxZ; ++z) {
++                    for (int y = minY; y <= maxY; ++y) {
++                        for (int x = minX; x <= maxX; ++x) {
++                            if (!visitor.visit(cursor.set(x, y, z), 0)) return false;
++                        }
++                    }
++                }
++                return true;
++            }
++            // Pulse end - Iterate stationary block contacts directly
+             for (BlockPos blockPos : BlockPos.betweenClosed(boundingBox)) {
+                 if (!visitor.visit(blockPos, 0)) {
+                     return false;

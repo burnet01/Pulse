@@ -15,6 +15,17 @@ Frozen AI, MoveListenerSample installed, in-place framing on, Lag Shield off.
 ServerChunkCache.tick took 20%, entity ticking 17%, connections 16%, chunk ticking 10%.
 No matched p85 run yet, so this measures the build as a whole.
 
+Keep each benchmark to about 2-3 minutes including startup and shutdown. Use 60 s of
+measurement when startup is slow. Set VERIFY=true to check final player positions.
+
+| Build | 30 s averages (MSPT) | Mean | Tracker share of main thread JFR samples | Positions |
+|---|---|---|---|---|
+| p87, 0106 slot scans from 32 viewers | 2.085 / 1.876 / 1.905 | 1.96 | 14.0% | 0 wrong, 120 untracked, one PvP death |
+| p88, 0107 viewer group bounds | 2.051 / 1.789 / 1.565 | 1.80 | 8.8% | 0 wrong, 0 untracked out of 3,540 |
+
+Both at 20 TPS, no kicks. Single runs with changing warmup costs. From p88 the mixed
+client requests respawn on zero health. No respawn was requested during p88.
+
 ## Previous handoff (1000-player campaign, 2026-12-11)
 
 The previous goal was **1000 players at 20 TPS, at about 10 to 15 MSPT**.
