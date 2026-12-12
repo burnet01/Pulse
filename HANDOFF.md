@@ -26,6 +26,18 @@ measurement when startup is slow. Set VERIFY=true to check final player position
 Both at 20 TPS, no kicks. Single runs with changing warmup costs. From p88 the mixed
 client requests respawn on zero health. No respawn was requested during p88.
 
+The following runs use two complete 30 s windows. The comparable first 60 s of the
+original p88 run averaged 1.92 MSPT. Ignore the short shutdown tail in results.txt.
+
+| Build | 30 s averages (MSPT) | Mean | Tracker share of main thread JFR samples | Positions |
+|---|---|---|---|---|
+| p89, 0108 pairing attributes and 0109 stationary block contacts | 2.255 / 2.099 | 2.18 | 14.6% | 0 wrong, 4 untracked |
+| p90, 0110 short movement contacts | 2.998 / 2.330 | 2.66 | 13.0% | 0 wrong, 0 untracked |
+
+Both at 20 TPS with no kicks. The p90 block visitor matched the original sequence of
+positions, step indices and early exits in 50,000 randomized comparisons. These runs
+do not demonstrate an MSPT gain for patches 0108-0110.
+
 ## Previous handoff (1000-player campaign, 2026-12-11)
 
 The previous goal was **1000 players at 20 TPS, at about 10 to 15 MSPT**.
