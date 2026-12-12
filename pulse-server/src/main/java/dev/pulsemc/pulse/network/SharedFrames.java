@@ -33,7 +33,7 @@ import org.jspecify.annotations.Nullable;
  * shared (above the threshold, or with text or items that are encoded per player), and connections with handlers
  * added by plugins, get the normal packets in the same order instead.
  * <p>
- * Recording happens only on the thread that ticks the world. A sealed batch is immutable.
+ * Recording happens only on the thread that ticks the world. A queued batch is immutable.
  */
 public final class SharedFrames {
 
@@ -86,8 +86,6 @@ public final class SharedFrames {
         this.current = null;
         this.lastFrames = batch.frames;
         this.lastBytes = batch.data.writerIndex();
-        batch.seal();
-
         final ServerPlayer[] owners = ChunkMap.PULSE_SLOT_OWNERS;
         for (int word = 0; word < batch.words; ++word) {
             for (long bits = batch.viewers[word]; bits != 0L; bits &= bits - 1) {
@@ -115,8 +113,9 @@ public final class SharedFrames {
         private long[] plain; // bit per frame that has to be sent as a normal packet
         private boolean hasPlain;
         private long[] masks; // frame * words + (slot >> 6)
+        private long[] viewers; // every slot set in any mask
         // After sealing:
-        private long[] viewers;
+        private volatile boolean sealed;
         private long[] columns; // slot * frameWords + (frame >> 6)
         private int frameWords;
         private byte[] bytes;
@@ -130,6 +129,7 @@ public final class SharedFrames {
             this.packets = new Packet<?>[capacity];
             this.plain = new long[(capacity + 63) >>> 6];
             this.masks = new long[capacity * words];
+            this.viewers = new long[words];
         }
 
         void add(final ServerLevel level, final Packet<?> packet, final long[] mask, final int used) {
@@ -139,6 +139,7 @@ public final class SharedFrames {
                     System.arraycopy(this.masks, i * this.words, wider, i * used, this.words);
                 }
                 this.masks = wider;
+                this.viewers = Arrays.copyOf(this.viewers, used);
                 this.words = used;
             }
             final int frame = this.frames;
@@ -148,6 +149,9 @@ public final class SharedFrames {
                 this.packets = Arrays.copyOf(this.packets, capacity);
                 this.plain = Arrays.copyOf(this.plain, (capacity + 63) >>> 6);
                 this.masks = Arrays.copyOf(this.masks, capacity * this.words);
+            }
+            for (int i = 0; i < used; ++i) {
+                this.viewers[i] |= mask[i];
             }
             if (!this.encode(level, packet)) {
                 this.plain[frame >>> 6] |= 1L << frame;
@@ -197,12 +201,26 @@ public final class SharedFrames {
             return true;
         }
 
-        void seal() {
+        /**
+         * Turns the viewers per frame into frames per viewer. Done by the first network thread that writes the batch,
+         * not on the tick thread. Nothing is recorded anymore once a batch was queued.
+         */
+        public void prepare() {
+            if (!this.sealed) {
+                synchronized (this) {
+                    if (!this.sealed) {
+                        this.seal();
+                        this.sealed = true;
+                    }
+                }
+            }
+        }
+
+        private void seal() {
             final int words = this.words;
             final int frameWords = (this.frames + 63) >>> 6;
             this.frameWords = frameWords;
             this.bytes = this.data.array();
-            this.viewers = new long[words];
             this.columns = new long[(words << 6) * frameWords];
             final long[] square = new long[64];
             for (int block = 0; block < frameWords; ++block) {
@@ -216,7 +234,6 @@ public final class SharedFrames {
                     if (any == 0L) {
                         continue;
                     }
-                    this.viewers[word] |= any;
                     Arrays.fill(square, count, 64, 0L);
                     transpose(square);
                     for (int i = 0; i < 64; ++i) {

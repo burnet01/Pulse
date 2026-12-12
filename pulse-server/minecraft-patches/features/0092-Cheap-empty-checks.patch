@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:40:15 -0600
+Subject: [PATCH] Cheap empty checks
+
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index aef80769a9a853252301dfab6bc7165c875a66fc..a2ca0e48d94a428e5737dc22403e16cc7b6e12ce 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -3198,6 +3198,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     }
+ 
+     public Set<DebugSubscription<?>> debugSubscriptions() {
++        if (this.requestedDebugSubscriptions.isEmpty()) return Set.of(); // Pulse - Cheap empty checks: skip the operator lookup
+         return !this.server.debugSubscribers().hasRequiredPermissions(this) ? Set.of() : this.requestedDebugSubscriptions;
+     }
+ 
+diff --git a/net/minecraft/server/notifications/ServerActivityMonitor.java b/net/minecraft/server/notifications/ServerActivityMonitor.java
+index 99cb6746460957fc2bc3e09f1cd60357b0a7ac3d..ee12ac7cc9e9d64c9783553e8015cded0faa5a9c 100644
+--- a/net/minecraft/server/notifications/ServerActivityMonitor.java
++++ b/net/minecraft/server/notifications/ServerActivityMonitor.java
+@@ -17,6 +17,7 @@ public class ServerActivityMonitor {
+     }
+ 
+     public void tick() {
++        if (!this.serverActivity.get()) return; // Pulse - Cheap empty checks
+         this.processWithRateLimit();
+     }
+ 

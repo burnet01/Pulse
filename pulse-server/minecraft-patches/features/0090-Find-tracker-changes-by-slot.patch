@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:34:10 -0600
+Subject: [PATCH] Find tracker changes by slot
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+index 1c05d5037e90459f81bf5c288e22c2e5edd069d6..c3f67802bb22edbbdd380127ee93b7fbb38d3737 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+@@ -497,10 +497,16 @@ public final class RegionizedPlayerChunkLoader {
+             this.delayedTicketOps.addLast(op);
+         }
+ 
++        private int pulse$slot = -1; // Pulse - Find tracker changes by slot
++
+         private void sendChunk(final int chunkX, final int chunkZ) {
+             if (this.sentChunks.add(CoordinateUtils.getChunkKey(chunkX, chunkZ))) {
+                 ((ChunkSystemChunkHolder)((ChunkSystemServerLevel)this.world).moonrise$getChunkTaskScheduler().chunkHolderManager
+                         .getChunkHolder(chunkX, chunkZ).vanillaChunkHolder).moonrise$addReceivedChunk(this.player);
++                // Pulse start - Find tracker changes by slot
++                this.pulse$slot = net.minecraft.server.level.ChunkMap.pulse$slotOf(this.player);
++                this.world.getChunkSource().chunkMap.pulse$setChunkSent(CoordinateUtils.getChunkKey(chunkX, chunkZ), this.pulse$slot, true);
++                // Pulse end - Find tracker changes by slot
+ 
+                 final LevelChunk chunk = ((ChunkSystemLevel)this.world).moonrise$getFullChunkIfLoaded(chunkX, chunkZ);
+ 
+@@ -524,6 +530,7 @@ public final class RegionizedPlayerChunkLoader {
+             // Note: drop isAlive() check so that chunks properly unload client-side when the player dies
+             ((ChunkSystemChunkHolder)((ChunkSystemServerLevel)this.world).moonrise$getChunkTaskScheduler().chunkHolderManager
+                 .getChunkHolder(chunkX, chunkZ).vanillaChunkHolder).moonrise$removeReceivedChunk(this.player);
++            this.world.getChunkSource().chunkMap.pulse$setChunkSent(CoordinateUtils.getChunkKey(chunkX, chunkZ), this.pulse$slot, false); // Pulse - Find tracker changes by slot
+             this.player.connection.send(new ClientboundForgetLevelChunkPacket(new ChunkPos(chunkX, chunkZ)));
+             // Paper start - PlayerChunkUnloadEvent
+             if (io.papermc.paper.event.packet.PlayerChunkUnloadEvent.getHandlerList().getRegisteredListeners().length > 0) {
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 1aa6c14156d934bf316c86f65e5d384d5c9d1ecd..870fe460b02d423b8efa035dba2a320eb3a75925 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1222,6 +1222,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.entity.Entity> trackerEntities = entityLookup.trackerEntities;
+         final Entity[] trackerEntitiesRaw = trackerEntities.getRawDataUnchecked();
++        this.pulse$prepareSlots(); // Pulse - Find tracker changes by slot
+         final boolean pulseParallel = this.pulse$parallelScan(trackerEntitiesRaw, trackerEntities.size()); // Pulse - Parallel entity tracker scan
+         final boolean pulseShared = this.pulse$prepareShared(); // Pulse - Shared broadcast frames
+         for (int i = 0, len = trackerEntities.size(); i < len; ++i) {
+@@ -1230,6 +1231,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             if (tracker == null) {
+                 continue;
+             }
++            if (pulseParallel && tracker.pulse$changesFound) tracker.pulse$applyChanges(); else // Pulse - Find tracker changes by slot
+             if (!pulseParallel || tracker.pulse$needsTick) // Pulse - Parallel entity tracker scan
+             ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$tick(((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkData().nearbyPlayers);
+             if (entity instanceof net.minecraft.world.entity.Mob mob && mob.pulse$recentlyFrozen() && tracker.serverEntity.pulse$unchangedSinceSent()) { // Pulse - Mob AI mode: frozen mobs have nothing to sync
+@@ -1269,17 +1271,52 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         return this.pulse$scratch;
+     }
+ 
+-    // Copies player positions into arrays indexed by slot, so distance checks don't have to load every viewer.
+     private boolean pulse$prepareShared() {
+-        if (!dev.pulsemc.pulse.ConfigManager.fastBroadcast || !dev.pulsemc.pulse.network.SharedFrames.canRecord(this.level)) {
+-            return false;
++        return dev.pulsemc.pulse.ConfigManager.fastBroadcast && dev.pulsemc.pulse.network.SharedFrames.canRecord(this.level);
++    }
++
++    // Pulse start - Find tracker changes by slot
++    private double[] pulse$slotRangeSq = new double[0]; // squared view distance in blocks
++    private long[] pulse$spectators = PULSE_NO_BITS;
++    // Which player slots were sent each chunk. Kept by the player chunk loader together with the chunk holder's list.
++    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<long[]> pulse$sentChunks = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
++
++    public void pulse$setChunkSent(final long chunk, final int slot, final boolean sent) {
++        long[] mask = this.pulse$sentChunks.get(chunk);
++        final int word = slot >>> 6;
++        if (!sent) {
++            if (mask != null && slot >= 0 && word < mask.length) {
++                mask[word] &= ~(1L << slot);
++                if (!TrackedEntity.pulse$any(mask)) {
++                    this.pulse$sentChunks.remove(chunk);
++                }
++            }
++            return;
++        }
++        if (mask == null || word >= mask.length) {
++            mask = mask == null ? new long[word + 1] : java.util.Arrays.copyOf(mask, Math.max(word + 1, mask.length * 2));
++            this.pulse$sentChunks.put(chunk, mask);
++        }
++        mask[word] |= 1L << slot;
++    }
++    // Pulse end - Find tracker changes by slot
++
++    // Copies player positions into arrays indexed by slot, so distance checks don't have to load every viewer.
++    private void pulse$prepareSlots() {
++        for (final ServerPlayer player : this.level.players()) {
++            if (player.pulse$trackerSlot < 0) pulse$slotOf(player); // Pulse - Find tracker changes by slot
+         }
+         final ServerPlayer[] owners = PULSE_SLOT_OWNERS;
+         if (this.pulse$slotX.length < owners.length) {
+             this.pulse$slotX = new double[owners.length];
+             this.pulse$slotY = new double[owners.length]; // Pulse - Find crowd sound listeners by slot
+             this.pulse$slotZ = new double[owners.length];
++            // Pulse start - Find tracker changes by slot
++            this.pulse$slotRangeSq = new double[owners.length];
++            this.pulse$spectators = new long[owners.length >>> 6];
++            // Pulse end - Find tracker changes by slot
+         }
++        java.util.Arrays.fill(this.pulse$spectators, 0L); // Pulse - Find tracker changes by slot
+         java.util.Arrays.fill(this.pulse$slotX, Double.NaN); // Pulse - Find crowd sound listeners by slot: not in this world
+         for (final ServerPlayer player : this.level.players()) {
+             final int slot = player.pulse$trackerSlot;
+@@ -1287,9 +1324,15 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 this.pulse$slotX[slot] = player.getX();
+                 this.pulse$slotZ[slot] = player.getZ();
+                 this.pulse$slotY[slot] = player.getY(); // Pulse - Find crowd sound listeners by slot
++                // Pulse start - Find tracker changes by slot
++                final double range = this.getPlayerViewDistance(player) * 16;
++                this.pulse$slotRangeSq[slot] = range * range;
++                if (player.isSpectator()) {
++                    this.pulse$spectators[slot >>> 6] |= 1L << slot;
++                }
++                // Pulse end - Find tracker changes by slot
+             }
+         }
+-        return true;
+     }
+ 
+     // Pulse start - Find crowd sound listeners by slot
+@@ -2058,8 +2101,89 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         // Pulse start - Parallel entity tracker scan
+         boolean pulse$needsTick;
+ 
++        // Pulse start - Find tracker changes by slot
++        // With many viewers, who should see the entity is computed for 64 viewers at a time from the slot arrays and
++        // the mask of viewers that were sent its chunk. Only the viewers that differ from the seen bits are handed to
++        // the main thread, instead of a full pass over everyone nearby whenever a single one changes.
++        private long[] pulse$changes = PULSE_NO_BITS;
++        boolean pulse$changesFound;
++
++        private boolean pulse$canScanBySlot(final int viewers) {
++            return dev.pulsemc.pulse.ConfigManager.trackerSlotScan
++                && viewers >= 64 && viewers >= ChunkMap.this.pulse$slotX.length >>> 4
++                && !this.entity.pulseIsVirtual()
++                && !(this.entity instanceof ServerPlayer player && (player.isSpectator() || player.pulse$inHub && dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()))
++                && !dev.pulsemc.pulse.ConfigManager.entityCulling
++                && !ChunkMap.this.level.paperConfig().entities.trackingRangeY.enabled
++                && !this.pulse$canUseLocalViewerList();
++        }
++
++        private boolean pulse$scanBySlot() {
++            final long[] seen = this.pulse$seenMask();
++            final long[] sent = ChunkMap.this.pulse$sentChunks.get(this.entity.chunkPosition().longKey);
++            final double[] slotX = ChunkMap.this.pulse$slotX;
++            final double[] slotZ = ChunkMap.this.pulse$slotZ;
++            final double[] slotRangeSq = ChunkMap.this.pulse$slotRangeSq;
++            final int slotWords = slotX.length >>> 6;
++            final int words = Math.max(seen.length, slotWords);
++            if (this.pulse$changes.length < words) {
++                this.pulse$changes = new long[words];
++            }
++            final long[] changes = this.pulse$changes;
++            final double range = this.getEffectiveRange();
++            final double rangeSq = range < 0.0 ? -1.0 : range * range;
++            final double ex = this.entity.getX();
++            final double ez = this.entity.getZ();
++            final int self = this.entity instanceof ServerPlayer player ? player.pulse$trackerSlot : -1;
++            long any = 0L;
++            for (int word = 0; word < words; ++word) {
++                long wanted = sent != null && word < sent.length && word < slotWords ? sent[word] : 0L;
++                if (wanted != 0L) {
++                    long near = 0L;
++                    final int base = word << 6;
++                    for (int i = 0; i < 64; ++i) {
++                        final double dx = slotX[base + i] - ex;
++                        final double dz = slotZ[base + i] - ez;
++                        final double distanceSq = dx * dx + dz * dz;
++                        near |= (distanceSq <= rangeSq & distanceSq <= slotRangeSq[base + i] ? 1L : 0L) << i;
++                    }
++                    wanted &= near;
++                    if (self >= 0) {
++                        wanted &= ~ChunkMap.this.pulse$spectators[word]; // spectators don't see players (or only their camera)
++                        if (self >>> 6 == word) {
++                            wanted &= ~(1L << self);
++                        }
++                    }
++                }
++                any |= changes[word] = wanted ^ (word < seen.length ? seen[word] : 0L);
++            }
++            for (int word = words; word < changes.length; ++word) {
++                changes[word] = 0L;
++            }
++            return any != 0L;
++        }
++
++        void pulse$applyChanges() {
++            this.pulse$changesFound = false;
++            for (int word = 0; word < this.pulse$changes.length; ++word) {
++                for (long bits = this.pulse$changes[word]; bits != 0L; bits &= bits - 1L) {
++                    final int slot = (word << 6) + Long.numberOfTrailingZeros(bits);
++                    final ServerPlayer player = slot < PULSE_SLOT_OWNERS.length ? PULSE_SLOT_OWNERS[slot] : null;
++                    if (player == null) {
++                        this.lastChunkUpdate = -1L; // released meanwhile: let the full pass sort it out
++                    } else if (player.level() != ChunkMap.this.level) {
++                        this.removePlayer(player);
++                    } else {
++                        this.updatePlayer(player);
++                    }
++                }
++            }
++        }
++        // Pulse end - Find tracker changes by slot
++
+         // Read-only: whether moonrise$tick would change anything. Runs on tracker workers while the main thread waits.
+         boolean pulse$scan(final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk chunk) {
++            this.pulse$changesFound = false; // Pulse - Find tracker changes by slot
+             if (chunk == null) {
+                 return true;
+             }
+@@ -2092,6 +2216,16 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             if (!listChanged && pulseInterval > 1 && mdx * mdx + mdz * mdz < 4.0 && (net.minecraft.server.MinecraftServer.currentTick + this.entity.getId()) % pulseInterval != 0) {
+                 return false; // throttled: moonrise$tick would return early as well
+             }
++            // Pulse start - Find tracker changes by slot
++            if (this.pulse$canScanBySlot(players.size())) {
++                this.pulse$changesFound = this.pulse$scanBySlot();
++                this.lastChunkUpdate = updateCount;
++                this.lastTrackedChunk = chunk;
++                this.pulse$lastFullX = this.entity.getX();
++                this.pulse$lastFullZ = this.entity.getZ();
++                return this.pulse$changesFound;
++            }
++            // Pulse end - Find tracker changes by slot
+             final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
+             // Pulse start - Use seen bits for tracked pairs
+             this.pulse$seenMask();

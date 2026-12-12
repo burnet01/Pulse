@@ -5,10 +5,10 @@ Subject: [PATCH] Check changed viewer lists on tracker workers
 
 
 diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
-index 9f0db2e0abb5add6783f504f291c18e4bec34d39..e862f63d45cae72ac372f082554be404f9332762 100644
+index c4dd91b20a0acdfcfd62ab9d4d1b7391714f1f0c..f40352a612a1701eeae23ce56697b5271aeb8add 100644
 --- a/net/minecraft/server/level/ChunkMap.java
 +++ b/net/minecraft/server/level/ChunkMap.java
-@@ -2031,13 +2031,32 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -2036,13 +2036,32 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
                  return true;
              }
              final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> players = chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.VIEW_DISTANCE);
@@ -43,7 +43,7 @@ index 9f0db2e0abb5add6783f504f291c18e4bec34d39..e862f63d45cae72ac372f082554be404
                  return false; // throttled: moonrise$tick would return early as well
              }
              final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
-@@ -2045,11 +2064,24 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -2050,11 +2069,24 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
              this.pulse$seenMask();
              this.pulse$seenExact = true;
              try {

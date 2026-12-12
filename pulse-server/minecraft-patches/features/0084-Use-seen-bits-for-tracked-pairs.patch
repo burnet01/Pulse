@@ -9,7 +9,7 @@ players in one place. The seen bits are verified against seenBy once per pass
 and then answer directly.
 
 diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
-index b668dce6f7093b9d77a4b901b7a6f84a9624f65e..9f0db2e0abb5add6783f504f291c18e4bec34d39 100644
+index 7f8604ee9d19dfd756bb09d60c9926b231e3b299..c4dd91b20a0acdfcfd62ab9d4d1b7391714f1f0c 100644
 --- a/net/minecraft/server/level/ChunkMap.java
 +++ b/net/minecraft/server/level/ChunkMap.java
 @@ -1612,6 +1612,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
@@ -32,7 +32,7 @@ index b668dce6f7093b9d77a4b901b7a6f84a9624f65e..9f0db2e0abb5add6783f504f291c18e4
          private void pulse$markSeen(final ServerPlayer player) {
              final int slot = pulse$slotOf(player);
              final int word = slot >>> 6;
-@@ -2028,11 +2041,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -2033,11 +2046,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
                  return false; // throttled: moonrise$tick would return early as well
              }
              final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
@@ -52,7 +52,7 @@ index b668dce6f7093b9d77a4b901b7a6f84a9624f65e..9f0db2e0abb5add6783f504f291c18e4
              // Same bookkeeping as a full pass that changed nothing.
              this.pulse$lastFullX = this.entity.getX();
              this.pulse$lastFullZ = this.entity.getZ();
-@@ -2059,7 +2080,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -2064,7 +2085,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
                  }
              }
              flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity) && !dev.pulsemc.pulse.EntityCulling.isCulled(player, this.entity); // Pulse - Hub mode, Entity culling
@@ -61,7 +61,7 @@ index b668dce6f7093b9d77a4b901b7a6f84a9624f65e..9f0db2e0abb5add6783f504f291c18e4
              return flag != seen;
          }
          // Pulse end - Parallel entity tracker scan
-@@ -2127,12 +2148,18 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -2132,12 +2153,18 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
                  narrow ? chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_REALLY_SMALL) : players;
              if (candidates != null) {
                  final ServerPlayer[] playersRaw = candidates.getRawDataUnchecked();
@@ -80,7 +80,7 @@ index b668dce6f7093b9d77a4b901b7a6f84a9624f65e..9f0db2e0abb5add6783f504f291c18e4
              }
  
              if (narrow || lastChunkUpdate != currChunkUpdate || lastTrackedChunk != chunk) {
-@@ -2323,7 +2350,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -2328,7 +2355,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
                  // CraftBukkit start - respect vanish API
                  // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
                  // so an already tracked pair only needs the visibility check when it is first added.

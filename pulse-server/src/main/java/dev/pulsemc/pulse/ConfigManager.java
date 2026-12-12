@@ -125,6 +125,7 @@ public class ConfigManager {
     public static boolean narrowTrackerViewers = false;
     public static boolean skipUnusedNearbyList = true;
     public static boolean sharePlayerTickets = true;
+    public static boolean skipIdleChunkLoaders = true;
     public static boolean parallelListCheck = true;
     public static boolean trackerSlotScan = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
@@ -509,6 +510,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             parallelListCheck = new Setting<>(config, "performance.tracker.parallel-list-check", true)
+                    .validateType(Boolean.class)
+                    .get();
+            skipIdleChunkLoaders = new Setting<>(config, "performance.chunk-loading.skip-idle-players", true)
                     .validateType(Boolean.class)
                     .get();
             sharePlayerTickets = new Setting<>(config, "performance.chunk-loading.share-player-tickets", true)
@@ -949,6 +953,8 @@ public class ConfigManager {
                 # Let players in the same area share one chunk ticket per chunk instead of adding one each. Chunks load
                 # and unload the same way. Read when a world loads.
                 share-player-tickets: true
+                # Skip the per-tick chunk loading work of players who already have every chunk around them.
+                skip-idle-players: true
               chunk-sending:
                 # Build each chunk's packet once and share it between all players it is sent to until the chunk
                 # changes (blocks, block entities, biomes or light). Big win when many players join or gather in the
@@ -972,7 +978,7 @@ public class ConfigManager {
                 # an entity, and only involve the main thread if it does. Big win with many players in one place.
                 parallel-list-check: true
                 # With 64 or more players around an entity, find out who should see it with bit masks and only update the
-                # viewers that changed. Not used together with hub mode, entity culling or tracking-range-y.
+                # viewers that changed. Not used for players in a hub area, or with entity culling or tracking-range-y.
                 slot-scan: true
                 # Use the smaller viewer list for entities whose tracking range fits inside it.
                 narrow-nearby-viewers: false

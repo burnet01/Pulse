@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:40:15 -0600
+Subject: [PATCH] Skip idle player chunk loader ticks
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+index c3f67802bb22edbbdd380127ee93b7fbb38d3737..c1a0dd04cb19016f284e40ad80f9a4636ca9eca7 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+@@ -380,6 +380,12 @@ public final class RegionizedPlayerChunkLoader {
+                 // not our problem anymore
+                 continue;
+             }
++            // Pulse start - Skip idle player chunk loader ticks
++            if (dev.pulsemc.pulse.ConfigManager.skipIdleChunkLoaders) {
++                loader.pulse$tick(currTime);
++                continue;
++            }
++            // Pulse end - Skip idle player chunk loader ticks
+             loader.update(); // can't invoke plugin logic
+             loader.updateQueues(currTime);
+         }
+@@ -745,6 +751,35 @@ public final class RegionizedPlayerChunkLoader {
+             return true;
+         }
+ 
++        // Pulse start - Skip idle player chunk loader ticks
++        // Once a player has all chunks around them there is nothing to do until they cross a chunk border (which
++        // updates the loader right away) or a view distance changes (checked twice a second).
++        private boolean pulse$idle;
++
++        void pulse$tick(final long time) {
++            final ChunkPos pos = this.player.chunkPosition();
++            if (pos.x != this.lastChunkX || pos.z != this.lastChunkZ || (net.minecraft.server.MinecraftServer.currentTick + this.player.getId()) % 10 == 0) {
++                this.update(); // can't invoke plugin logic
++            }
++            if (this.sendQueue.isEmpty() && this.tickingQueue.isEmpty() && this.generatingQueue.isEmpty()
++                && this.genQueue.isEmpty() && this.loadingQueue.isEmpty() && this.loadQueue.isEmpty()) {
++                this.pulse$idle = true;
++                this.flushDelayedTicketOps();
++                return;
++            }
++            if (this.pulse$idle) {
++                this.pulse$idle = false;
++                // The send limiter hands out its allocation every tick, used or not. Drop what built up meanwhile so
++                // that chunks are still sent at the configured rate instead of in one burst.
++                final long before = time - 50_000_000L;
++                final double sendRate = this.getMaxChunkSendRate();
++                this.chunkSendLimiter.tickAllocation(before, sendRate, sendRate);
++                this.chunkSendLimiter.takeAllocation(before, sendRate, Integer.MAX_VALUE);
++            }
++            this.updateQueues(time);
++        }
++        // Pulse end - Skip idle player chunk loader ticks
++
+         void updateQueues(final long time) {
+             TickThread.ensureTickThread(this.player, "Cannot tick player chunk loader async");
+             if (this.removed) {

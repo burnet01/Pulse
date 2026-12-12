@@ -20,7 +20,7 @@ so throttled updates stay small relative moves.
 Config: performance.network.shared-broadcast-frames
 
 diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
-index b29646b89b7b37519e334e781e700280a903c8b7..596db31e739def2974504b009d3c32ed452ee2c9 100644
+index b29646b89b7b37519e334e781e700280a903c8b7..c5d393e3baf33ee8f0cc507987353d55b5ae64fe 100644
 --- a/net/minecraft/network/Connection.java
 +++ b/net/minecraft/network/Connection.java
 @@ -3,6 +3,7 @@ package net.minecraft.network;
@@ -49,7 +49,7 @@ index b29646b89b7b37519e334e781e700280a903c8b7..596db31e739def2974504b009d3c32ed
                      } else {
                          this.doSendPacket((Packet<?>) queued, null, false);
                      }
-@@ -541,6 +544,93 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+@@ -541,6 +544,94 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
      }
      // Pulse end - Main thread network outbox
  
@@ -61,6 +61,7 @@ index b29646b89b7b37519e334e781e700280a903c8b7..596db31e739def2974504b009d3c32ed
 +            return;
 +        }
 +        final dev.pulsemc.pulse.network.SharedFrames.Batch batch = view.batch();
++        batch.prepare();
 +        final int slot = view.slot();
 +        final int frames = batch.frames();
 +        if (!this.pulse$canWriteShared(batch.compressed())) {
@@ -159,7 +160,7 @@ index 48798f8cc904eb616b8145e543f94ac00b2ec56b..ccd891d494642ca275f86aa1fd7805dc
      static final int PULSE_FRAME_PREFIX = Varint21LengthFieldPrepender.MAX_VARINT21_BYTES + 1;
  
 diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
-index ec47043cdee54ba7a02c9349bd4e9508830b04c0..b668dce6f7093b9d77a4b901b7a6f84a9624f65e 100644
+index ec47043cdee54ba7a02c9349bd4e9508830b04c0..7f8604ee9d19dfd756bb09d60c9926b231e3b299 100644
 --- a/net/minecraft/server/level/ChunkMap.java
 +++ b/net/minecraft/server/level/ChunkMap.java
 @@ -1223,6 +1223,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
@@ -315,7 +316,7 @@ index ec47043cdee54ba7a02c9349bd4e9508830b04c0..b668dce6f7093b9d77a4b901b7a6f84a
          }
  
          private void pulse$clearSeen(final ServerPlayer player) {
-@@ -1534,9 +1629,236 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -1534,9 +1629,241 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
                  this.pulse$seen[slot >>> 6] &= ~(1L << slot);
              }
              if (slot >= 0) this.pulse$clearStale(slot); // Pulse - Far viewer throttle
@@ -516,13 +517,18 @@ index ec47043cdee54ba7a02c9349bd4e9508830b04c0..b668dce6f7093b9d77a4b901b7a6f84a
 +            for (int word = 0; word < words; ++word) {
 +                final long old = far == null ? 0L : far.viewers[word];
 +                long now = 0L;
-+                for (long bits = seen[word]; bits != 0L; bits &= bits - 1) {
-+                    final int slot = (word << 6) + Long.numberOfTrailingZeros(bits);
-+                    final double dx = slotX[slot] - ex;
-+                    final double dz = slotZ[slot] - ez;
-+                    if (dx * dx + dz * dz > ((old & (1L << slot)) != 0L ? nearSq : farSq)) {
-+                        now |= 1L << slot;
++                if (seen[word] != 0L) {
++                    long beyondNear = 0L;
++                    long beyondFar = 0L;
++                    final int base = word << 6;
++                    for (int i = 0; i < 64; ++i) {
++                        final double dx = slotX[base + i] - ex;
++                        final double dz = slotZ[base + i] - ez;
++                        final double distanceSq = dx * dx + dz * dz;
++                        beyondNear |= (distanceSq > nearSq ? 1L : 0L) << i;
++                        beyondFar |= (distanceSq > farSq ? 1L : 0L) << i;
 +                    }
++                    now = seen[word] & (old & beyondNear | beyondFar);
 +                }
 +                if (now == old) {
 +                    continue;
@@ -552,7 +558,7 @@ index ec47043cdee54ba7a02c9349bd4e9508830b04c0..b668dce6f7093b9d77a4b901b7a6f84a
          // Pulse start - Far viewer throttle
          // Player movement is sent to every viewer on every update: O(players^2) packets in crowds. Viewers farther
          // than far-distance only get every Nth update (staggered per viewer). A viewer that missed a relative move
-@@ -1902,6 +2224,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+@@ -1902,6 +2229,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
  
          @Override
          public void sendToTrackingPlayers(Packet<? super ClientGamePacketListener> packet) {
