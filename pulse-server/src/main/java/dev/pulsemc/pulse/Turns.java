@@ -24,7 +24,7 @@ public final class Turns {
 
     // Pulse - Spread heavy turns. The rare but heavy turns (every 40 ticks or more) would make one tick many times as long
     // as the others if everybody took them together. While ticks rest, ticks 1, 5, 9, ... of every 40 have the least to do:
-    // the tracker runs on even ticks, the chunk loader on 0, 4, 8, ... and spawning on 3, 7, 11, ...
+    // the tracker runs on even ticks, the chunk loader and spawning on 3, 7, 11, ...
 
     /** Offset that puts a player's full tick (multiples of 40) on its turn: eight groups on quiet ticks, or all 40 ticks in crowds. */
     public static int fullTick(final int turn) {
@@ -48,7 +48,7 @@ public final class Turns {
 
     /** In how many groups all chunks get their random ticks within the interval: small ones, as each chunk stands for many ticks at once. */
     public static int randomTickGroups(final int chunks, final int interval) {
-        return ConfigManager.groupTurns ? Math.min(interval, 1 + chunks / 64) : interval;
+        return ConfigManager.groupTurns ? Math.min(interval, 1 + chunks / 32) : interval;
     }
 
     /** Tick offset of any other entity. */
