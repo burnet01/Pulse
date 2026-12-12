@@ -447,13 +447,19 @@ Patches:
 - 0103 Group players by chunk for spawning: "is a player near this chunk" compares occupied chunks, not every player. **Not measured.**
   Switch for measuring: `hostbench toggle p85g 1000 20 ca.spottedleaf.moonrise.common.misc.NearbyPlayers#pulse$group`
 - 0104 Cheaper spawning and random ticks for spread out players: no scan of all players for spawn attempts far from anyone; random tick
-  range is checked every 8 ticks per chunk. **Not measured** unless a p85 result is listed below.
+  range is checked every 8 ticks per chunk.
+- **p85, 300 explorers: 18.9 average (15.0 then 22.8), p83: 22.8 (18.0 then 27.5).** One run each, 20 TPS, no kicks. Not a clean
+  comparison: the p85 run flew over terrain the p83 run had already generated, so scheduled block ticks fell from about 8% to 0.4%.
+  That may be about half of the gain. In the profiles the nearest-player check went from 8.3% to 5.4% of the main thread and the
+  random tick range check from 7.4% to 1.9%. For a fair rerun, use fresh terrain for both builds.
+- Still rising with the number of loaded chunks (4151, then 8074). Spawn attempts are now the largest item (20%).
 
 Host bench commands: `hostbench run <label> <bots> <seconds> [crowd|spread|walk]`, `suite ... parallel`, `threads`, `toggle`.
 Extra real players do not invalidate a run, and only bot player files are wiped.
 
 Next:
-1. Explorers: scheduled block ticks (`LevelTicks.runCollectedTicks`, 8%, probably fluids in new terrain; not checked) and
+1. Explorers: spawn attempts (`NaturalSpawner.spawnCategoryForChunk`, 16%), random ticks (`ServerLevel.tickChunk`, 8%), scheduled
+   block ticks in new terrain (`LevelTicks.runCollectedTicks`, 8%, probably fluids; not checked) and
    `RegionizedPlayerChunkLoader.updateQueues` (9%).
 2. Movement packets on several threads (largest item in the crowd, risky, should be opt-in).
 3. The spread bots float over uneven ground but claim to be on it, so only 45% of their ticks qualify for parallel ticks. That is not
