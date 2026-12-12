@@ -47,7 +47,8 @@ public final class HostBench extends JavaPlugin {
         Thread t = new Thread(() -> {
             try {
                 int count = Integer.parseInt(a[2]), seconds = Integer.parseInt(a[3]);
-                if (a[0].equals("threads")) threads(a[1], count, seconds, a[4]);
+                if (a[0].equals("toggle")) toggle(a[1], count, seconds, a[4], a.length > 5 ? Integer.parseInt(a[5]) : 4);
+                else if (a[0].equals("threads")) threads(a[1], count, seconds, a[4]);
                 else if (a[0].equals("run")) run(a[1], count, seconds, a.length > 4 ? a[4] : "crowd");
                 else {
                     for (int i = 1; i <= Integer.parseInt(a[4]); i++) for (String mode : new String[]{"off", "on"}) {
@@ -131,6 +132,37 @@ public final class HostBench extends JavaPlugin {
             if (crowd != null) crowd.destroy();
             affinity(all);
             config.getField("parallelPlayerTicks").setBoolean(null, wasOn); config.getField("parallelPlayerThreads").setInt(null, before);
+        }
+    }
+
+    /**
+     * Switches one static boolean (class#field, or a ConfigManager field) off and on while the same crowd stays online.
+     * Separate runs differ by 1-2 ms on a shared machine, which hides small gains. Parallel player ticks are on.
+     */
+    private void toggle(String name, int count, int seconds, String what, int rounds) throws Exception {
+        String[] w = what.contains("#") ? what.split("#") : new String[]{"dev.pulsemc.pulse.ConfigManager", what};
+        var field = Class.forName(w[0]).getField(w[1]);
+        var parallel = Class.forName("dev.pulsemc.pulse.ConfigManager").getField("parallelPlayerTicks");
+        boolean before = field.getBoolean(null), parallelBefore = parallel.getBoolean(null);
+        Process crowd = null;
+        try {
+            Path log = DIR.resolve(name + "-bots.log");
+            crowd = join(name, count, rounds * 2 * (seconds + 3) + 20, "crowd", log);
+            if (crowd == null) return;
+            parallel.setBoolean(null, true);
+            for (int i = 0; i < rounds * 2; i++) { // off on, on off, off on, ...
+                boolean on = (i & 1) != (i >> 1 & 1);
+                field.setBoolean(null, on);
+                command("bench label " + name + "-settle"); Thread.sleep(3000);
+                command("bench label " + name + (on ? "-on" : "-off")); Thread.sleep(seconds * 1000L);
+            }
+            command("bench label " + name + "-cooldown");
+            crowd.waitFor();
+            for (String l : Files.readAllLines(log)) if (l.contains("pairs=") || l.contains("done.")) say(l);
+            summary(name + "-off", count); summary(name + "-on", count);
+        } finally {
+            if (crowd != null) crowd.destroy();
+            field.setBoolean(null, before); parallel.setBoolean(null, parallelBefore);
         }
     }
 

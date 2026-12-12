@@ -5,10 +5,10 @@ Subject: [PATCH] Group players by chunk for spawning
 
 
 diff --git a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
-index 9494dc5e7af17a809869bc8369454fa6025fefc6..3a0e70a56422149e9ee8f7a6f53019c91a1a26b8 100644
+index 9494dc5e7af17a809869bc8369454fa6025fefc6..3686ee5a25e4ae6e18643253eabf36e68850e7ef 100644
 --- a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
 +++ b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
-@@ -72,7 +72,136 @@ public final class NearbyPlayers {
+@@ -72,7 +72,140 @@ public final class NearbyPlayers {
          this.world = world;
      }
  
@@ -26,7 +26,7 @@ index 9494dc5e7af17a809869bc8369454fa6025fefc6..3a0e70a56422149e9ee8f7a6f53019c9
 +        }
 +        final PulseGroups groups = this.pulse$groups;
 +        if (groups.version != this.pulse$version) {
-+            groups.rebuild(this.players.keySet(), size);
++            groups.rebuild(this.players.keySet());
 +            groups.version = this.pulse$version;
 +        }
 +        return groups.count * 2 > size ? null : groups;
@@ -45,13 +45,17 @@ index 9494dc5e7af17a809869bc8369454fa6025fefc6..3a0e70a56422149e9ee8f7a6f53019c9
 +            this.index.defaultReturnValue(-1);
 +        }
 +
-+        private void rebuild(final Iterable<ServerPlayer> players, final int size) {
++        private void clear() {
 +            for (int i = 0; i < this.count; ++i) {
 +                java.util.Arrays.fill(this.members[i], 0, this.sizes[i], null);
 +                this.sizes[i] = 0;
 +            }
 +            this.count = 0;
 +            this.index.clear();
++        }
++
++        private void rebuild(final Iterable<ServerPlayer> players) {
++            this.clear();
 +            for (final ServerPlayer player : players) {
 +                final ChunkPos pos = player.chunkPosition();
 +                final long key = CoordinateUtils.getChunkKey(pos.x, pos.z);
@@ -145,15 +149,17 @@ index 9494dc5e7af17a809869bc8369454fa6025fefc6..3a0e70a56422149e9ee8f7a6f53019c9
          final TrackedPlayer[] newTrackers = new TrackedPlayer[TOTAL_MAP_TYPES];
          if (this.players.putIfAbsent(player, newTrackers) != null) {
              throw new IllegalStateException("Already have player " + player);
-@@ -95,6 +224,7 @@ public final class NearbyPlayers {
+@@ -95,7 +228,9 @@ public final class NearbyPlayers {
      }
  
      public void removePlayer(final ServerPlayer player) {
 +        ++this.pulse$version; // Pulse - Group players by chunk for spawning
          final TrackedPlayer[] players = this.players.remove(player);
++        if (this.players.size() < 32) this.pulse$groups.clear(); // Pulse - Group players by chunk for spawning: don't keep players who left
          if (players == null) {
              return; // May be called during teleportation before the player is actually placed
-@@ -117,6 +247,7 @@ public final class NearbyPlayers {
+         }
+@@ -117,6 +252,7 @@ public final class NearbyPlayers {
      }
  
      public void tickPlayer(final ServerPlayer player) {
