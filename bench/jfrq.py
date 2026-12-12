@@ -6,11 +6,13 @@
 # Method names match on suffix, e.g. "HashMap.putVal" or "ChunkMap$TrackedEntity.updatePlayer".
 import collections, os, pickle, subprocess, sys
 
+# Set PULSE_THREAD="Netty" (prefix) to look at other threads than the server thread.
+THREAD = os.environ.get("PULSE_THREAD", "Server thread")
 JFR = r"C:\Program Files\Java\jdk-25.0.2\bin\jfr.exe"
 
 
 def load(path):
-    cache = path + ".stacks.pkl"
+    cache = path + (".stacks.pkl" if THREAD == "Server thread" else "." + "".join(c for c in THREAD if c.isalnum()) + ".pkl")
     if os.path.exists(cache) and os.path.getmtime(cache) >= os.path.getmtime(path):
         with open(cache, "rb") as f:
             return pickle.load(f)
@@ -29,7 +31,7 @@ def load(path):
         elif in_stack:
             if s == "]" or s.startswith("]"):
                 in_stack = False
-                if thread == "Server thread" and frames:
+                if thread and thread.startswith(THREAD) and frames:
                     stacks.append(tuple(frames))
             elif s and s != "...":
                 # e.g. net.minecraft.server.level.ChunkMap$TrackedEntity.updatePlayer(ServerPlayer) line: 1426

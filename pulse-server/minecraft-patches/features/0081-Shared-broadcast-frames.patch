@@ -20,7 +20,7 @@ so throttled updates stay small relative moves.
 Config: performance.network.shared-broadcast-frames
 
 diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
-index b29646b89b7b37519e334e781e700280a903c8b7..4382548fe8333248df894a7181e542df513a27b2 100644
+index b29646b89b7b37519e334e781e700280a903c8b7..596db31e739def2974504b009d3c32ed452ee2c9 100644
 --- a/net/minecraft/network/Connection.java
 +++ b/net/minecraft/network/Connection.java
 @@ -3,6 +3,7 @@ package net.minecraft.network;
@@ -49,7 +49,7 @@ index b29646b89b7b37519e334e781e700280a903c8b7..4382548fe8333248df894a7181e542df
                      } else {
                          this.doSendPacket((Packet<?>) queued, null, false);
                      }
-@@ -541,6 +544,83 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+@@ -541,6 +544,93 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
      }
      // Pulse end - Main thread network outbox
  
@@ -104,6 +104,8 @@ index b29646b89b7b37519e334e781e700280a903c8b7..4382548fe8333248df894a7181e542df
 +
 +    // Only when nothing but the server's own encoders would touch these packets: a plugin handler (protocol
 +    // translation, packet listeners) needs to see the packets themselves.
++    private static volatile boolean pulseSharedFallbackLogged;
++
 +    private boolean pulse$canWriteShared(final boolean compressed) {
 +        if (!this.channel.getClass().getName().startsWith("io.netty.")) {
 +            return false;
@@ -122,7 +124,15 @@ index b29646b89b7b37519e334e781e700280a903c8b7..4382548fe8333248df894a7181e542df
 +                prepender = "prepender".equals(entry.getKey());
 +            } else if (handler.getClass() == CompressionEncoder.class) {
 +                compress = true;
-+            } else if (handler.getClass() != FlowControlHandler.class && !handler.getClass().getName().startsWith("net.minecraft.network.")) {
++            } else if (handler.getClass() != FlowControlHandler.class
++                && handler.getClass() != io.netty.handler.timeout.IdleStateHandler.class
++                && handler.getClass() != io.netty.handler.timeout.ReadTimeoutHandler.class
++                && handler.getClass() != io.netty.handler.flush.FlushConsolidationHandler.class
++                && !handler.getClass().getName().startsWith("net.minecraft.network.")) {
++                if (!pulseSharedFallbackLogged) {
++                    pulseSharedFallbackLogged = true;
++                    LOGGER.info("Shared broadcast frames: {} handles outgoing packets, so connections that have it get normal packets", handler.getClass().getName());
++                }
 +                return false;
 +            }
 +        }
