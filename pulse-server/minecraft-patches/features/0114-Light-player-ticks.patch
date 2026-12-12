@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 03:03:19 -0600
+Subject: [PATCH] Light player ticks
+
+A full player tick looks at the whole player every tick to find that nothing is going on: 0.34 ms of a
+1.18 ms tick with 60 players. Players in that state now get a full tick every 5 (moving) or 10 (standing)
+ticks; the ticks in between only advance the timers. A few cheap checks end that in the same tick when
+anything happens.
+
+Config: performance.players.light-ticks.moving-interval, .idle-interval (1 = off)
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 9978f3cb5d99a0e3f23adf3ca895c25ca44e31ac..dcb6b0c8c2c7a199358db0a1a487a7e00b131cc6 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -734,6 +734,12 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         if (this.invulnerableTime > 0) {
+             this.invulnerableTime--;
+         }
++        // Pulse start - Light player ticks
++        if (this.pulse$inLightWindow()) {
++            this.trackStartFallingPosition();
++            return;
++        }
++        // Pulse end - Light player ticks
+ 
+         // Paper start - Configurable container update tick rate
+         // Pulse - Idle player fast path: an idle player's own inventory is diffed only on its check ticks (clicks
+@@ -903,9 +909,13 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+      * thread. Things that can only be found out during the tick are queued there with ParallelPlayers.defer.
+      */
+     public final boolean pulse$canTickQuietly() {
++        return (this.tickCount + this.getId()) % 20 != 0 && this.pulse$playTime < 19 && this.pulse$nothingHappening(); // statistics can feed scoreboards
++    }
++
++    private boolean pulse$nothingHappening() {
+         if (!this.valid || this.joining || this.isSpectator() || this.getCamera() != this || this.containerMenu != this.inventoryMenu
+             || this.gameMode.pulse$isDigging() || this.sleepCounter > 0 || this.burpDelay > 0 || !this.getCooldowns().pulse$isEmpty()
+-            || (this.tickCount + this.getId()) % 20 == 0 || !dev.pulsemc.pulse.ConfigManager.batchTimeStats // statistics can feed scoreboards
++            || !dev.pulsemc.pulse.ConfigManager.batchTimeStats
+             || this.pulse$waypointDirty && dev.pulsemc.pulse.ConfigManager.locatorBar
+             || !this.getShoulderEntityLeft().isEmpty() || !this.getShoulderEntityRight().isEmpty()) {
+             return false;
+@@ -937,6 +947,108 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     }
+     // Pulse end - Parallel player ticks
+ 
++    // Pulse start - Light player ticks
++    // A full tick looks at the whole player (inventory, equipment, attributes, fluids, blocks, pose, food) to find that
++    // nothing is going on. After such a tick, the next few only advance the timers, as long as a handful of cheap checks
++    // still say so. Anything that does happen (damage, an effect, a menu, another item in hand, sneaking, leaving the
++    // ground, touching a block that does something, ...) ends that at once, with a full tick in the same tick.
++    private boolean pulse$light;
++    private int pulse$stillFor;
++    private double pulse$lightX, pulse$lightY, pulse$lightZ;
++    private int pulse$boxMinX, pulse$boxMaxX, pulse$boxMinZ, pulse$boxMaxZ;
++    private ItemStack pulse$lightHand = ItemStack.EMPTY;
++    private int pulse$lightInventory;
++    private byte pulse$lightFlags;
++    private net.minecraft.world.entity.Pose pulse$lightPose;
++
++    private boolean pulse$inLightWindow() {
++        // Full ticks stay on multiples of the interval, which divides 20: much of the full tick runs on every 10th or 20th tick.
++        return this.pulse$light && this.containerMenu == this.inventoryMenu && this.getCamera() == this
++            && this.tickCount % (this.pulse$stillFor >= 20 ? dev.pulsemc.pulse.ConfigManager.lightTicksIdle : dev.pulsemc.pulse.ConfigManager.lightTicksMoving) != 0;
++    }
++
++    /** Called after every full tick: decides whether light ticks may follow. */
++    public final void pulse$planLightTicks() {
++        this.pulse$skippedBodies = 0;
++        this.pulse$light = (dev.pulsemc.pulse.ConfigManager.lightTicksMoving > 1 || dev.pulsemc.pulse.ConfigManager.lightTicksIdle > 1)
++            && !dev.pulsemc.pulse.ConfigManager.locatorBar && this.pulse$nothingHappening();
++        if (!this.pulse$light) {
++            this.pulse$stillFor = 0;
++            return;
++        }
++        this.pulse$lightHand = this.getInventory().getSelectedItem();
++        this.pulse$lightInventory = this.getInventory().getTimesChanged();
++        this.pulse$lightFlags = this.entityData.get(DATA_SHARED_FLAGS_ID);
++        this.pulse$lightPose = this.getPose();
++        this.pulse$stillFor = this.getX() == this.pulse$lightX && this.getY() == this.pulse$lightY && this.getZ() == this.pulse$lightZ ? this.pulse$stillFor + 1 : 0;
++        this.pulse$rememberBox();
++    }
++
++    private void pulse$rememberBox() {
++        final net.minecraft.world.phys.AABB box = this.getBoundingBox();
++        this.pulse$lightX = this.getX();
++        this.pulse$lightY = this.getY();
++        this.pulse$lightZ = this.getZ();
++        this.pulse$boxMinX = Mth.floor(box.minX);
++        this.pulse$boxMaxX = Mth.floor(box.maxX);
++        this.pulse$boxMinZ = Mth.floor(box.minZ);
++        this.pulse$boxMaxZ = Mth.floor(box.maxZ);
++    }
++
++    /** Whether this tick only has to advance timers. */
++    public final boolean pulse$lightDue() {
++        if (!this.pulse$inLightWindow()) {
++            return false;
++        }
++        if (this.hurtTime > 0 || !this.onGround() || this.isRemoved() || this.isPassenger() || this.isVehicle() || this.getRemainingFireTicks() > 0
++            || !this.activeEffects.isEmpty() || this.isUsingItem() || this.portalProcess != null || this.portalCooldown > 0
++            || this.gameMode.pulse$isDigging() || !this.getCooldowns().pulse$isEmpty() || this.isSpectator() || this.getAbilities().flying
++            || this.getHealth() != this.lastSentHealth || this.foodData.getFoodLevel() != this.lastSentFood
++            || this.totalExperience != this.lastSentExp || this.experienceLevel != this.oldLevel || this.getTicksFrozen() > 0
++            || this.getInventory().getSelectedItem() != this.pulse$lightHand || this.getInventory().getTimesChanged() != this.pulse$lightInventory
++            || this.entityData.get(DATA_SHARED_FLAGS_ID) != this.pulse$lightFlags || this.getPose() != this.pulse$lightPose) {
++            return false;
++        }
++        if (this.getX() == this.pulse$lightX && this.getY() == this.pulse$lightY && this.getZ() == this.pulse$lightZ) {
++            ++this.pulse$stillFor;
++            return true;
++        }
++        this.pulse$stillFor = 0;
++        // Still over the same blocks as at the last look? Then those have not changed within a few ticks.
++        final net.minecraft.world.phys.AABB box = this.getBoundingBox();
++        if (this.getY() != this.pulse$lightY || this.pulse$recordedMovements() > 1
++            || Mth.floor(box.minX) != this.pulse$boxMinX || Mth.floor(box.maxX) != this.pulse$boxMaxX
++            || Mth.floor(box.minZ) != this.pulse$boxMinZ || Mth.floor(box.maxZ) != this.pulse$boxMaxZ) {
++            if (!this.pulse$touchedOnlyInertBlocks()) {
++                return false;
++            }
++            this.pulse$rememberBox();
++        }
++        return true;
++    }
++
++    /** The part of the tick that counts. Everything else is the same as in the last full tick. */
++    public final void pulse$lightBody() {
++        ++this.pulse$skippedBodies;
++        this.computeSpeed();
++        this.pulse$skipBlockEffects(); // only inert blocks were touched
++        ++this.attackStrengthTicker;
++        ++this.itemSwapTicker;
++        if (this.takeXpDelay > 0) --this.takeXpDelay;
++        if (this.jumpTriggerTime > 0) --this.jumpTriggerTime;
++        if (this.currentImpulseContextResetGraceTime > 0) --this.currentImpulseContextResetGraceTime;
++        if (this.boardingCooldown > 0) --this.boardingCooldown;
++        if (this.lastHurtByPlayerMemoryTime > 0) --this.lastHurtByPlayerMemoryTime;
++        if (this.swinging) this.updateSwingTime();
++        this.yHeadRot = this.getYRot();
++        if (!this.foodData.pulse$isIdle(this)) this.foodData.tick(this);
++        ++this.pulse$playTime;
++        ++this.pulse$sinceDeath;
++        ++this.pulse$sinceRest;
++        if (this.isDiscrete()) ++this.pulse$crouchTime;
++    }
++    // Pulse end - Light player ticks
++
+     public void doTick() {
+         this.pulse$flushWaypoints(); // Pulse - Throttle player waypoint updates
+         try {
+@@ -954,7 +1066,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+                     if (this.isAlive()) this.pulse$sinceDeath++;
+                     if (this.isDiscrete()) this.pulse$crouchTime++;
+                     if (!this.isSleeping()) this.pulse$sinceRest++;
+-                    if ((this.tickCount + this.getId()) % 20 == 0) this.pulse$flushTimeStats();
++                    if ((this.tickCount + this.getId()) % 20 == 0 || this.pulse$playTime >= 20) this.pulse$flushTimeStats(); // Pulse - Light player ticks
+                 } else {
+                 // Pulse end - Batched time statistics
+                 this.awardStat(Stats.PLAY_TIME);
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index fc4580610874dd1d312942898ba9c8bbe0b3769b..6aac9cbfa541e57274085549dd213bf46a6b7263 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -392,7 +392,7 @@ public class ServerGamePacketListenerImpl
+     /** Runs this tick's player body now if it only concerns the player itself. May run on a worker thread. */
+     public final boolean pulse$tickQuietly() {
+         if (this.processedDisconnect || this.waitingForSwitchToConfig || this.waitingForRespawn || this.clientLoadedTimeoutTimer > 0
+-            || !this.connection.pulse$canTickPlayerOnWorldThread(this) || !this.player.pulse$canTickQuietly()) {
++            || !this.connection.pulse$canTickPlayerOnWorldThread(this) || this.player.pulse$lightDue() || !this.player.pulse$canTickQuietly()) { // Pulse - Light player ticks: cheaper than handing it to a worker
+             return false;
+         }
+         this.pulse$worldBodyTick = MinecraftServer.currentTick;
+@@ -439,8 +439,16 @@ public class ServerGamePacketListenerImpl
+         this.player.xo = this.player.getX();
+         this.player.yo = this.player.getY();
+         this.player.zo = this.player.getZ();
++        // Pulse start - Light player ticks
++        final boolean settled = !this.processedDisconnect && !this.waitingForSwitchToConfig && !this.waitingForRespawn && this.clientLoadedTimeoutTimer <= 0;
++        if (settled && this.player.pulse$lightDue()) {
++            this.player.pulse$lightBody();
++            return;
++        }
++        // Pulse end - Light player ticks
+         this.player.doTick();
+         this.player.absSnapTo(this.firstGoodX, this.firstGoodY, this.firstGoodZ, this.player.getYRot(), this.player.getXRot());
++        this.player.pulse$planLightTicks(); // Pulse - Light player ticks
+     }
+ 
+     private boolean tickPlayer() {
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 26db1a100b81a5792602d8bde690d76a3c5ded5a..1511aff6725a3baef009e0a9814745faf80afe85 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -1399,6 +1399,8 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+     }
+     // Pulse end - Parallel player ticks
+ 
++    protected final int pulse$recordedMovements() { return this.movementThisTick.size(); } // Pulse - Light player ticks
++
+     protected void pulse$skipBlockEffects() {
+         this.movementThisTick.clear();
+     }
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 3f68041e366c58a7c64fd5ef14a4b623e7eeeebe..81ceeb47d2af2dfad29e9fc614d91cf90e3cbc30 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -4050,6 +4050,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+     // block the hitbox touches has no entityInside behaviour and the block below has no stepOn behaviour (portals,
+     // fire, berry bushes, cobwebs, plates, magma etc. always keep the per-tick check). Pushing stays symmetric: a
+     // moving neighbour's own push still applies to both entities.
++    protected int pulse$skippedBodies; // Pulse - Light player ticks: light ticks since the last full one
+     private int pulse$stillTicks;
+     private int pulse$idleCheckedTick = -1;
+     private boolean pulse$idleResult;
+@@ -4073,7 +4074,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+             this.pulse$stillTicks = 0;
+             return false;
+         }
+-        if (++this.pulse$stillTicks < 20 || (this.tickCount + this.getId()) % interval == 0) {
++        if (++this.pulse$stillTicks < 20 || (this.tickCount + this.getId()) % interval == 0 || this.pulse$skippedBodies > 0) { // Pulse - Light player ticks: a full tick after light ones checks everything
+             return false;
+         }
+         if (this.isInLiquid() || this.isOnFire() || this.isInPowderSnow || this.getTicksFrozen() > 0 || this.hurtTime > 0
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index 3ff3d4ca6874a691eedb69808b3f8968153ed0b1..009af3c9f33b1daa7335820f6c78f586431f734c 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -179,7 +179,7 @@ public abstract class Player extends Avatar implements ContainerUser {
+     public @Nullable Vec3 currentImpulseImpactPos;
+     public @Nullable Entity currentExplosionCause;
+     private boolean ignoreFallDamageFromCurrentImpulse = false;
+-    private int currentImpulseContextResetGraceTime = 0;
++    protected int currentImpulseContextResetGraceTime = 0;
+     public boolean affectsSpawning = true; // Paper - Affects Spawning API
+     public net.kyori.adventure.util.TriState flyingFallDamage = net.kyori.adventure.util.TriState.NOT_SET; // Paper - flying fall damage
+     public int burpDelay = 0; // Purpur - Burp delay
+@@ -546,7 +546,7 @@ public abstract class Player extends Avatar implements ContainerUser {
+         // Pulse - Staggered pickup scans: the touch scan (items, xp, arrows) queried every entity around every player
+         // every tick; in crowds that is mostly other players. Scan every N ticks, staggered per player.
+         final int pulsePickup = dev.pulsemc.pulse.ConfigManager.pickupInterval;
+-        if (this.getHealth() > 0.0F && !this.isSpectator() && (pulsePickup <= 1 || (this.tickCount + this.getId()) % pulsePickup == 0)) {
++        if (this.getHealth() > 0.0F && !this.isSpectator() && (pulsePickup <= 1 || this.pulse$skippedBodies > 0 || (this.tickCount + this.getId()) % pulsePickup == 0)) {
+             AABB aabb;
+             if (this.isPassenger() && !this.getVehicle().isRemoved()) {
+                 aabb = this.getBoundingBox().minmax(this.getVehicle().getBoundingBox()).inflate(1.0, 0.0, 1.0);
+diff --git a/net/minecraft/world/food/FoodData.java b/net/minecraft/world/food/FoodData.java
+index a7de924504132dcbffbfca31b5a1b5dc2f6b7015..6c90236b6bded88cca2179f8ed3d1a6358a6ed3e 100644
+--- a/net/minecraft/world/food/FoodData.java
++++ b/net/minecraft/world/food/FoodData.java
+@@ -56,6 +56,13 @@ public class FoodData {
+     }
+     // Pulse end - Parallel player ticks
+ 
++    // Pulse start - Light player ticks
++    /** Whether {@link #tick} has nothing to count or change. */
++    public boolean pulse$isIdle(final ServerPlayer player) {
++        return this.exhaustionLevel <= 4.0F && this.foodLevel > 0 && !player.isHurt();
++    }
++    // Pulse end - Light player ticks
++
+     public void tick(ServerPlayer player) {
+         ServerLevel serverLevel = player.level();
+         Difficulty difficulty = serverLevel.getDifficulty();

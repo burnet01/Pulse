@@ -47,6 +47,7 @@ public class ConfigManager {
 
     // Performance - Entities
     public static boolean skipIdleTravel = true;
+    public static boolean restingMinecarts = true;
     public static boolean skipSameSectionMoveChecks = true;
     public static boolean skipVerticalPlayerAreaUpdates = true;
     public static boolean shortCircuitSpawnDistance = true;
@@ -301,6 +302,9 @@ public class ConfigManager {
             mobAiExempt = aiExempt;
 
             // Performance - Entities
+            restingMinecarts = new Setting<>(config, "performance.entities.resting-minecarts", true)
+                    .validateType(Boolean.class)
+                    .get();
             skipIdleTravel = new Setting<>(config, "performance.entities.skip-idle-travel", true)
                     .validateType(Boolean.class)
                     .get();
@@ -944,6 +948,9 @@ public class ConfigManager {
               entities:
                 # Skip the physics step for mobs standing still on solid ground with no movement input.
                 skip-idle-travel: true
+                # Minecarts standing still on a rail are only fully ticked once a second, until something moves or hits them
+                # or the rail changes (mineshafts are full of chest minecarts).
+                resting-minecarts: true
                 # Skip redundant entity section lookups for movement inside one chunk section.
                 skip-same-section-move-checks: true
                 # Player chunk-area maps depend on horizontal movement and view distances.

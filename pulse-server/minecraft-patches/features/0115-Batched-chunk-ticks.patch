@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 03:06:15 -0600
+Subject: [PATCH] Batched chunk ticks
+
+Ticking 573 chunks for 60 players took 0.34 ms of a 1.18 ms tick, mostly spread over many small looks at
+chunks in which nothing happens. Random ticks are now given to a chunk for 10 ticks at once, chunks in which
+nothing spawns are tried less and less often, and mobs are counted once a second. Ticks on which animals may
+spawn visit every chunk: the old stagger always gave them to the same quarter of the chunks. Ticket expiry
+no longer takes a lock for sections in which nothing can expire.
+
+Config: performance.chunks.random-tick-batch, performance.spawning.back-off, .state-refresh-interval
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+index 3cea7ba0a89da4e612d7581ff1550ef3dd34118b..0fac861886ff64eeece508881029cb6f5df6a3c1 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+@@ -855,6 +855,12 @@ public final class ChunkHolderManager {
+                 // removed concurrently
+                 continue;
+             }
++            // Pulse start - Batched chunk ticks
++            // Most sections have nothing to expire: find out before taking the lock. A ticket added right now is seen next tick.
++            if (this.sectionToChunkToExpireCount.get(sectionKey) instanceof ExpireSection section && section.nextDeadline > this.currentTick) {
++                continue;
++            }
++            // Pulse end - Batched chunk ticks
+ 
+             final int lowerChunkX = CoordinateUtils.getChunkX(sectionKey) << sectionShift;
+             final int lowerChunkZ = CoordinateUtils.getChunkZ(sectionKey) << sectionShift;
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 575997f0ec0cf7bccf8c25572b7c0f276b958ca3..f4ebd70915fc8779a7ad60098c31ad32392003e8 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -764,6 +764,67 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     public int pulse$collectStride = 1;
+     // Pulse end - Stagger spawning chunk collection
+ 
++    // Pulse start - Batched chunk ticks
++    // Spawn state per slot of the ticking chunk list: how many turns to wait, how far the chunk has backed off, and its
++    // tries without a spawn. By slot instead of in the chunk, so that skipping a chunk does not load it into the cache.
++    // Slots change hands when chunks unload; the new owner then just starts with another wait.
++    private static final int PULSE_TRIES = 8, PULSE_MAX_BACKOFF = 3;
++    private byte[] pulse$spawnWait = new byte[0], pulse$spawnBackoff = new byte[0], pulse$spawnMisses = new byte[0];
++    public int[] pulse$collected; // slots of the collected chunks, null if this tick's pass does not use them
++    private int[] pulse$collectedSlots = new int[0];
++    public boolean pulse$fullSpawnPass; // set on ticks on which a spawn category with its own rate (animals) is due
++
++    private void pulse$collectWithBackoff(final List<LevelChunk> output, final LevelChunk[] raw, final int size) {
++        if (this.pulse$spawnWait.length < size) {
++            this.pulse$spawnWait = java.util.Arrays.copyOf(this.pulse$spawnWait, raw.length);
++            this.pulse$spawnBackoff = java.util.Arrays.copyOf(this.pulse$spawnBackoff, raw.length);
++            this.pulse$spawnMisses = java.util.Arrays.copyOf(this.pulse$spawnMisses, raw.length);
++            this.pulse$collectedSlots = new int[raw.length];
++        }
++        final boolean all = this.pulse$fullSpawnPass;
++        final int stride = all ? 1 : dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
++        final byte[] wait = this.pulse$spawnWait;
++        final int[] slots = this.pulse$collectedSlots;
++        int count = 0;
++        for (int i = all ? 0 : Math.floorMod((int) this.level.getGameTime(), stride); i < size; i += stride) {
++            if (!all && wait[i] > 0) {
++                --wait[i];
++                continue;
++            }
++            final LevelChunk chunk = raw[i];
++            if (this.isChunkNearPlayer((ChunkMap)(Object)this, chunk.getPos(), chunk)) {
++                slots[count++] = i;
++                output.add(chunk);
++            } else if (!all) {
++                wait[i] = (1 << PULSE_MAX_BACKOFF) - 1;
++            }
++        }
++        this.pulse$collected = slots;
++    }
++
++    /** Ticks of inhabited time the collected chunk stands for. */
++    public final int pulse$ticksPerTurn(final int index) {
++        return this.pulse$fullSpawnPass ? 0 : dev.pulsemc.pulse.ConfigManager.spawnChunkInterval << this.pulse$spawnBackoff[this.pulse$collected[index]];
++    }
++
++    /** A chunk in which something spawned is tried at the normal rate, one without any luck less and less often. */
++    public final void pulse$spawnTried(final int index, final boolean spawned) {
++        final int slot = this.pulse$collected[index];
++        if (spawned) {
++            this.pulse$spawnMisses[slot] = this.pulse$spawnBackoff[slot] = this.pulse$spawnWait[slot] = 0;
++            return;
++        }
++        if (this.pulse$fullSpawnPass) {
++            return;
++        }
++        if (this.pulse$spawnBackoff[slot] < PULSE_MAX_BACKOFF && ++this.pulse$spawnMisses[slot] >= PULSE_TRIES) {
++            this.pulse$spawnMisses[slot] = 0;
++            ++this.pulse$spawnBackoff[slot];
++        }
++        this.pulse$spawnWait[slot] = (byte) ((1 << this.pulse$spawnBackoff[slot]) - 1);
++    }
++    // Pulse end - Batched chunk ticks
++
+     void collectSpawningChunks(List<LevelChunk> output) {
+         // Paper start - optimise chunk tick iteration
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.level.chunk.LevelChunk> tickingChunks = ((ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickServerLevel)this.level).moonrise$getPlayerTickingChunks();
+@@ -771,6 +832,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final LevelChunk[] raw = tickingChunks.getRawDataUnchecked();
+         final int size = tickingChunks.size();
+ 
++        // Pulse start - Batched chunk ticks
++        if (dev.pulsemc.pulse.ConfigManager.spawnBackoff && dev.pulsemc.pulse.ConfigManager.spawnChunkInterval > 1 && !this.level.isThundering()) {
++            this.pulse$collectWithBackoff(output, raw, size);
++            return;
++        }
++        this.pulse$collected = null;
++        // Pulse end - Batched chunk ticks
+         // Pulse start - Stagger spawning chunk collection
+         // Apply the staggered spawn turn before the per-player range check, which otherwise runs for every ticking
+         // chunk every tick. Thunder needs every chunk, so storms use the full pass.
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index cc65db7582cc12cb8cbde6a372fecab533811ede..b7f1631c7354c9e89d854c40244f2c68abd30bd6 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -172,6 +172,23 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+ 
+         java.util.Objects.checkFromToIndex(0, size, raw.length);
+         final int pulseRange = dev.pulsemc.pulse.ConfigManager.randomTickRange; // Pulse - Random tick range
++        // Pulse start - Batched chunk ticks
++        // Each chunk gets its random ticks for several ticks at once. Every round shifts by one tick, so that a chunk is not
++        // always ticked on multiples of the batch size (blocks like grass check the tick number themselves).
++        final int batch = Math.max(1, dev.pulsemc.pulse.ConfigManager.randomTickBatch);
++        if (batch > 1) {
++            final long now = world.getGameTime();
++            int visited = 0;
++            for (int i = (int) Math.floorMod(now + Math.floorDiv(now, (long) batch), (long) batch); i < size; i += batch) {
++                final LevelChunk chunk = raw[i];
++                world.tickChunk(chunk, pulseRange > 0 && randomTickSpeed > 0 && !this.pulse$playerWithin(chunk, pulseRange) ? 0 : randomTickSpeed * batch);
++                if ((visited++ & 7) == 0) {
++                    ((ca.spottedleaf.moonrise.patches.chunk_system.server.ChunkSystemMinecraftServer)this.level.getServer()).moonrise$executeMidTickTasks();
++                }
++            }
++            return;
++        }
++        // Pulse end - Batched chunk ticks
+         for (int i = 0; i < size; ++i) {
+             world.tickChunk(raw[i], pulseRange > 0 && randomTickSpeed > 0 && !this.pulse$randomTicksNear(raw[i], pulseRange) ? 0 : randomTickSpeed); // Pulse - Random tick range
+ 
+@@ -599,7 +616,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+                 for (int ii = 0; ii < ServerPlayer.MOBCATEGORY_TOTAL_ENUMS; ii++) {
+                     player.mobCounts[ii] = 0;
+ 
+-                    int newBackoff = player.mobBackoffCounts[ii] - 1; // TODO make configurable bleed // TODO use nonlinear algorithm?
++                    int newBackoff = player.mobBackoffCounts[ii] - Math.max(1, pulseStateInterval); // Pulse - Batched chunk ticks: one per tick, as without the interval // TODO make configurable bleed // TODO use nonlinear algorithm?
+                     if (newBackoff < 0) {
+                         newBackoff = 0;
+                     }
+@@ -620,6 +637,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             // Paper start - PlayerNaturallySpawnCreaturesEvent
+             final boolean pulse$heard = com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent.getHandlerList().getRegisteredListeners().length != 0; // Pulse - Reuse unheard spawn events
+             for (ServerPlayer entityPlayer : this.level.players()) {
++                if (!pulse$heard && this.level.getGameTime() % 20L != 0L && entityPlayer.playerNaturallySpawnedEvent != null && !entityPlayer.playerNaturallySpawnedEvent.isCancelled()) continue; // Pulse - Batched chunk ticks: the view distance rarely changes
+                 int chunkRange = Math.min(level.spigotConfig.mobSpawnRange, entityPlayer.getBukkitEntity().getViewDistance());
+                 chunkRange = Math.min(chunkRange, 8);
+                 // Pulse start - Reuse unheard spawn events
+@@ -642,6 +660,15 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+ 
+         try {
+             profiler.popPush("filteringSpawningChunks");
++            // Pulse start - Batched chunk ticks
++            // Animals only get a chance every 400 ticks by default. Every chunk has to take part in that tick.
++            boolean pulse$rare = false;
++            for (final MobCategory category : filteredSpawningCategories) {
++                final org.bukkit.entity.SpawnCategory bukkit = org.bukkit.craftbukkit.util.CraftSpawnCategory.toBukkit(category);
++                pulse$rare |= org.bukkit.craftbukkit.util.CraftSpawnCategory.isValidForLimits(bukkit) && this.level.ticksPerSpawnCategory.getLong(bukkit) > dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
++            }
++            this.chunkMap.pulse$fullSpawnPass = pulse$rare;
++            // Pulse end - Batched chunk ticks
+             this.chunkMap.collectSpawningChunks(list);
+             profiler.popPush("shuffleSpawningChunks");
+             // Paper start - chunk tick iteration optimisation
+@@ -650,6 +677,21 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             // Paper end - chunk tick iteration optimisation
+             profiler.popPush("tickSpawningChunks");
+ 
++            // Pulse start - Batched chunk ticks
++            if (this.chunkMap.pulse$collected != null) {
++                for (int index = 0, size = list.size(); index < size; ++index) {
++                    final LevelChunk chunk = list.get(index);
++                    chunk.incrementInhabitedTime(timeInhabited * this.chunkMap.pulse$ticksPerTurn(index));
++                    if (filteredSpawningCategories.isEmpty()) continue;
++                    final long before = spawnState.pulse$spawned;
++                    if ((dev.pulsemc.pulse.ConfigManager.spawnChunkRange <= 0 || this.pulse$playerWithin(chunk, dev.pulsemc.pulse.ConfigManager.spawnChunkRange))
++                        && this.level.getWorldBorder().isWithinBounds(chunk.getPos())) {
++                        NaturalSpawner.spawnForChunk(this.level, chunk, spawnState, filteredSpawningCategories);
++                    }
++                    this.chunkMap.pulse$spawnTried(index, spawnState.pulse$spawned != before);
++                }
++            } else
++            // Pulse end - Batched chunk ticks
+             for (LevelChunk levelChunk : list) {
+                 this.tickSpawningChunk(levelChunk, timeInhabited, filteredSpawningCategories, spawnState);
+             }
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index fcfb2936de12ef7e9f87cde860e7fb04b6332121..3d979fd5b14b49ab5ce53d44544c92da1a6af437 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -596,6 +596,7 @@ public final class NaturalSpawner {
+     }
+ 
+     public static class SpawnState {
++        public long pulse$spawned; // Pulse - Batched chunk ticks
+         private final int spawnableChunkCount;
+         private final Object2IntOpenHashMap<MobCategory> mobCategoryCounts;
+         private final PotentialCalculator spawnPotential;
+@@ -634,6 +635,7 @@ public final class NaturalSpawner {
+         }
+ 
+         private void afterSpawn(Mob mob, ChunkAccess chunk) {
++            ++this.pulse$spawned; // Pulse - Batched chunk ticks
+             EntityType<?> type = mob.getType();
+             BlockPos blockPos = mob.blockPosition();
+             double d;

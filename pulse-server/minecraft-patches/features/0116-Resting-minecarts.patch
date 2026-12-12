@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 03:07:19 -0600
+Subject: [PATCH] Resting minecarts
+
+Ten chest minecarts in mineshafts below spawn took 5% of the tick with 60 players. A cart whose tick changed
+nothing is now only ticked fully once a second until something moves or hits it or its rail changes.
+
+Config: performance.entities.resting-minecarts
+
+diff --git a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+index 48099ae66045b6e78ec52832e3b972ac9c9bc246..5a14cd041141ce45e6ed8bba61f63b8ea6874d22 100644
+--- a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
++++ b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+@@ -285,8 +285,65 @@ public abstract class AbstractMinecart extends VehicleEntity {
+         return this.isInWater() ? 0.005 : 0.04;
+     }
+ 
++    // Pulse start - Resting minecarts
++    // A cart standing on a rail is projected onto the track, moved by nothing and checked for blocks and water every tick.
++    // Once a tick changed nothing, the next ones would not either: skip them until something moves or hits the cart, the rail
++    // changes, or a second has passed. Others bumping into the cart change its motion, so they end the rest as well.
++    private int pulse$restTicks;
++    private double pulse$restX, pulse$restY, pulse$restZ;
++    private float pulse$restYaw;
++    private Vec3 pulse$restMotion;
++    private BlockState pulse$restAt, pulse$restBelow;
++
++    private boolean pulse$isResting() {
++        if (this.pulse$restTicks <= 0) {
++            return false;
++        }
++        --this.pulse$restTicks;
++        final Vec3 motion = this.getDeltaMovement();
++        if (this.getX() == this.pulse$restX && this.getY() == this.pulse$restY && this.getZ() == this.pulse$restZ && this.getYRot() == this.pulse$restYaw
++            && (motion == this.pulse$restMotion || motion.equals(this.pulse$restMotion)) && !this.isVehicle() && !this.isPassenger()
++            && this.getHurtTime() <= 0 && this.getDamage() <= 0.0F) {
++            final BlockPos at = this.blockPosition();
++            if (this.level().getBlockState(at) == this.pulse$restAt && this.level().getBlockState(at.below()) == this.pulse$restBelow) {
++                return true;
++            }
++        }
++        this.pulse$restTicks = 0;
++        return false;
++    }
++
++    private void pulse$planRest(final double x, final double y, final double z, final float yaw, final Vec3 motion) {
++        if (!dev.pulsemc.pulse.ConfigManager.restingMinecarts || this.isNewBehavior || this instanceof MinecartFurnace || !this.onRails
++            || this.getX() != x || this.getY() != y || this.getZ() != z || this.getYRot() != yaw
++            || motion.x != 0.0 || motion.z != 0.0 || !this.getDeltaMovement().equals(motion)
++            || this.isVehicle() || this.isPassenger() || this.isInWater() || this.isInLava() || this.getHurtTime() > 0 || this.getDamage() > 0.0F
++            || org.bukkit.event.vehicle.VehicleUpdateEvent.getHandlerList().getRegisteredListeners().length != 0) {
++            return;
++        }
++        final BlockPos at = this.blockPosition();
++        this.pulse$restAt = this.level().getBlockState(at);
++        this.pulse$restBelow = this.level().getBlockState(at.below());
++        if (this.pulse$restAt.is(Blocks.ACTIVATOR_RAIL) || this.pulse$restBelow.is(Blocks.ACTIVATOR_RAIL)) {
++            return; // acts on the cart every tick
++        }
++        this.pulse$restX = x;
++        this.pulse$restY = y;
++        this.pulse$restZ = z;
++        this.pulse$restYaw = yaw;
++        this.pulse$restMotion = this.getDeltaMovement();
++        this.pulse$restTicks = 19;
++    }
++    // Pulse end - Resting minecarts
++
+     @Override
+     public void tick() {
++        // Pulse start - Resting minecarts
++        if (this.pulse$isResting()) {
++            return;
++        }
++        final Vec3 pulse$motion = this.getDeltaMovement();
++        // Pulse end - Resting minecarts
+         // Purpur start - Minecart settings and WASD controls
+         if (!this.isNewBehavior) {
+             if (storedMaxSpeed != level().purpurConfig.minecartMaxSpeed) {
+@@ -335,6 +392,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
+         }
+ 
+         this.firstTick = false;
++        this.pulse$planRest(prevX, prevY, prevZ, prevYaw, pulse$motion); // Pulse - Resting minecarts
+     }
+ 
+     public boolean isFirstTick() {
