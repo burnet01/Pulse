@@ -20,7 +20,7 @@ so throttled updates stay small relative moves.
 Config: performance.network.shared-broadcast-frames
 
 diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
-index b29646b89b7b37519e334e781e700280a903c8b7..c5d393e3baf33ee8f0cc507987353d55b5ae64fe 100644
+index b29646b89b7b37519e334e781e700280a903c8b7..596db31e739def2974504b009d3c32ed452ee2c9 100644
 --- a/net/minecraft/network/Connection.java
 +++ b/net/minecraft/network/Connection.java
 @@ -3,6 +3,7 @@ package net.minecraft.network;
@@ -49,7 +49,7 @@ index b29646b89b7b37519e334e781e700280a903c8b7..c5d393e3baf33ee8f0cc507987353d55
                      } else {
                          this.doSendPacket((Packet<?>) queued, null, false);
                      }
-@@ -541,6 +544,94 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+@@ -541,6 +544,93 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
      }
      // Pulse end - Main thread network outbox
  
@@ -61,7 +61,6 @@ index b29646b89b7b37519e334e781e700280a903c8b7..c5d393e3baf33ee8f0cc507987353d55
 +            return;
 +        }
 +        final dev.pulsemc.pulse.network.SharedFrames.Batch batch = view.batch();
-+        batch.prepare();
 +        final int slot = view.slot();
 +        final int frames = batch.frames();
 +        if (!this.pulse$canWriteShared(batch.compressed())) {

@@ -101,7 +101,14 @@ public final class SharedFrames {
     }
 
     /** One viewer's part of a sealed batch. */
-    public record View(Batch batch, int slot) {}
+    public record View(Batch batch, int slot) {
+        /** The batch, ready to be read: whoever gets here first (normally a network thread) prepares it. */
+        @Override
+        public Batch batch() {
+            this.batch.prepare();
+            return this.batch;
+        }
+    }
 
     public static final class Batch {
         private int words;
@@ -202,10 +209,10 @@ public final class SharedFrames {
         }
 
         /**
-         * Turns the viewers per frame into frames per viewer. Done by the first network thread that writes the batch,
-         * not on the tick thread. Nothing is recorded anymore once a batch was queued.
+         * Turns the viewers per frame into frames per viewer. Done by the first thread that reads the batch, normally a
+         * network thread and not the tick thread. Nothing is recorded anymore once a batch was queued.
          */
-        public void prepare() {
+        private void prepare() {
             if (!this.sealed) {
                 synchronized (this) {
                     if (!this.sealed) {
