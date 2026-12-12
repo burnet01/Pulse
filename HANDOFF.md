@@ -7,9 +7,47 @@
 - Take the newest profile and fix the biggest cost on the tick thread. Leave the bread crumbs.
 - Keep patching while a test runs. Never sit idle, and don't ask for permission for test work on dallas-node.
 
-60 players at 0.2 average MSPT. Use `mixed` for 21 AFK, 33 walking and 6 fighting near spawn.
+**60 players at about 0.32 average MSPT and a p99 of about 0.65, minimum recorded.** Use `mixed` for 21 AFK, 33 walking and 6 fighting near spawn.
 AFK bots send a status packet once a second and keep their view fixed. The active split keeps
 the factions benchmark's 10% PvP share. Use AC power, simulation distance 6 and JFR.
+
+### Host campaign p98 to p110 (2026-12-12)
+
+Same setup as p94 to p97 below. From p104 on, HostBench splits a run: 60 s without a profiler (`<label>`), then 60 s with
+JFR (`<label>-jfr`). Only the first half counts. Starting and stopping JFR freezes the server for 50 to 90 ms.
+
+| Build | Cold avg | Warm avg | Warm p50 | Warm p99 | What it added |
+|---|---|---|---|---|---|
+| p93 | 1.18 | 1.06 | 0.91 to 1.11 | 1.9 to 2.3 | start of the campaign |
+| p103 | 0.52 | 0.35 | 0.25 | 1.5 to 1.7 | 0120 to 0123 rest ticks, rest player ticks, longer rests, group network handoffs |
+| p104 | 0.46 | 0.34 | 0.25 to 0.26 | 1.5 to 1.8 | 0124 skip load stages, rest entity checks |
+| p107 | 0.47 | 0.35 | 0.28 to 0.30 | 0.83 to 0.95 | 0125 spread heavy turns, 0126 async level.dat writes |
+| p109 | 0.62 | 0.43, 0.39 | 0.31 to 0.40 | 0.94 to 0.95, 1.1 to 1.6 | 0127 queue spawned mobs, 0128 spread chunk saves (the machine was busier: min 0.18) |
+| **p110** | 0.52 | **0.33** | 0.28 to 0.29 | **0.81 to 0.91** | 0129 split joins |
+Minimum tick: 0.08 to 0.12 ms. Runs differ by about 20% because the node is shared; on a busy machine even the minimum rises.
+
+**2,000 bots at one spot** (p108, `hostbench run c2000 2000 60 crowd`): 19.4 ms average, p50 17.5, p95 32.3, p99 53.2, max 229,
+20 TPS, no kicks, 0 wrong positions of 3,992,324 pairs, 5,676 pairs untracked (not looked into). It needs `max-players` above 2000.
+
+**How the ticks are laid out while ticks rest** (`Turns.canRest()`, up to 128 players): tracker on even ticks, chunk loader on
+tick%4==0, spawning on tick%4==3, queued mobs, chunk saves and activation checks on tick%4==1, full player ticks on ticks
+1, 5, ... 29 of 40, mob recount on tick 33 of 40. New periodic work should take a free slot instead of everybody's tick.
+
+**Finding rare slow ticks.** JFR cannot show them: a tick of 1 ms holds one sample. A build with timers around every section
+of the tick that prints the 30 slowest ticks and the mean per tick%40 did. What it found: all full player ticks in one tick
+(0125), level.dat written on the main thread (44 ms every few minutes, 0126), a spawned mob costing 0.5 ms plus its first tick
+(0127), and up to 24 chunk saves per tick five minutes after players joined (0128, found with JFR).
+
+Known side effects of the new defaults, on top of those below: an entity can show up at the edge of the tracking range up to 16
+ticks late; chunks load in steps of 4 ticks; a chunk gets its random ticks for 40 ticks at once; a player standing still notices
+a changed block under them within 2 s; a naturally spawned mob joins a few ticks after it was picked, and not at all if the place
+got blocked meanwhile; a chunk's first autosave after a mass join can come a few minutes later than configured.
+
+**Joins** (`hostbench joins <label> <times> <stay s>`: one bot joins again and again): the longest tick around a join went from
+3.2 ms (p109) to 2.8 ms (p110), median of 25. What is left is mostly code that has not run for seconds: about 1,000 nearby player
+list entries per player (`NearbyPlayers.addPlayer`, a third of it), the console line and the tracker.
+
+**Not tested:** gameplay beyond the bots (menus, carts, teleports, farms) apart from the owner's play testing on dallas-node.
 
 ### Host campaign p94 to p97 (2026-12-12)
 

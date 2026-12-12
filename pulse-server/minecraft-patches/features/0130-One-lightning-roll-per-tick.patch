@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 07:21:18 -0600
+Subject: [PATCH] One lightning roll per tick
+
+In a thunderstorm every chunk near a player rolled for lightning in every tick, a chance of 1 in 100,000 each. That also
+switched off the batching of spawning turns, so a storm added about 200 us to every tick with 60 players. Now one roll per
+tick decides whether any chunk is struck and a second one which: the odds of each chunk stay the same.
+
+Config: performance.chunks.single-lightning-roll
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 93b0baec96f90d8e93161cfae9f850cf41e9f145..e3f2029d6083596a785365d0fe439ba47648c0f9 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -774,11 +774,30 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     private int[] pulse$collectedSlots = new int[0];
+     public boolean pulse$fullSpawnPass; // set on ticks on which a spawn category with its own rate (animals) is due
+ 
++    // Pulse start - One lightning roll per tick
++    // A storm used to switch off all batching above, because every chunk near a player rolled for lightning in every tick.
++    boolean pulse$thunderRolled; // lightning has been dealt with in this tick
++    private boolean pulse$thunderAll; // there is a storm, and every chunk has to roll by itself
++
++    void pulse$prepareThunder() {
++        this.pulse$thunderRolled = this.pulse$thunderAll = false;
++        if (this.level.isThundering()) {
++            final var chunks = ((ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickServerLevel)this.level).moonrise$getPlayerTickingChunks();
++            if (this.level.pulse$rollThunderOnce(chunks.size())) {
++                this.pulse$thunderRolled = true;
++                this.level.pulse$rollThunder(chunks.getRawDataUnchecked(), chunks.size(), chunk -> this.isChunkNearPlayer((ChunkMap)(Object)this, chunk.getPos(), chunk));
++            } else {
++                this.pulse$thunderAll = true;
++            }
++        }
++    }
++    // Pulse end - One lightning roll per tick
++
+     /** Whether no chunk would be collected for spawning this tick. */
+     boolean pulse$noSpawnTurn() { // Pulse - Rest ticks
+         final int interval = dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
+         final long time = this.level.getGameTime();
+-        if (interval <= 1 || dev.pulsemc.pulse.Turns.spawnClock(time) % interval == 0L || !dev.pulsemc.pulse.ConfigManager.spawnBackoff || !dev.pulsemc.pulse.Turns.canRest() || this.level.isThundering()) {
++        if (interval <= 1 || dev.pulsemc.pulse.Turns.spawnClock(time) % interval == 0L || !dev.pulsemc.pulse.ConfigManager.spawnBackoff || !dev.pulsemc.pulse.Turns.canRest() || this.pulse$thunderAll) {
+             return false;
+         }
+         final int chunks = ((ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickServerLevel)this.level).moonrise$getPlayerTickingChunks().size();
+@@ -870,7 +889,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final int size = tickingChunks.size();
+ 
+         // Pulse start - Batched chunk ticks
+-        if (dev.pulsemc.pulse.ConfigManager.spawnBackoff && dev.pulsemc.pulse.ConfigManager.spawnChunkInterval > 1 && !this.level.isThundering()) {
++        if (dev.pulsemc.pulse.ConfigManager.spawnBackoff && dev.pulsemc.pulse.ConfigManager.spawnChunkInterval > 1 && !this.pulse$thunderAll) {
+             this.pulse$collectWithBackoff(output, raw, size);
+             return;
+         }
+@@ -880,7 +899,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         // Apply the staggered spawn turn before the per-player range check, which otherwise runs for every ticking
+         // chunk every tick. Thunder needs every chunk, so storms use the full pass.
+         final int stride = dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
+-        final boolean stagger = stride > 1 && !this.level.isThundering();
++        final boolean stagger = stride > 1 && !this.pulse$thunderAll;
+         final int time = (int) this.level.getGameTime();
+         this.pulse$collectStride = stagger ? stride : 1;
+         // Pulse end - Stagger spawning chunk collection
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index e8e22bde153e0501fb0b08351fcfa561ca701483..191ec86ec024fb03c87c0ba118fe6ae21c9fa282 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -629,6 +629,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+ 
+     private void tickChunks(ProfilerFiller profiler, long timeInhabited) {
+         this.pulse$addQueuedSpawn(); // Pulse - Queue spawned mobs
++        this.chunkMap.pulse$prepareThunder(); // Pulse - One lightning roll per tick
+         profiler.push("naturalSpawnCount");
+         // Pulse start - Rest ticks
+         if (this.lastSpawnState != null && dev.pulsemc.pulse.Turns.spawnStateClock(this.level.getGameTime()) % Math.max(1, dev.pulsemc.pulse.ConfigManager.spawnStateInterval) != 0 && this.chunkMap.pulse$noSpawnTurn()) {
+@@ -757,7 +758,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+     private void tickSpawningChunk(LevelChunk chunk, long timeInhabited, List<MobCategory> spawnCategories, NaturalSpawner.SpawnState spawnState) {
+         ChunkPos pos = chunk.getPos();
+         chunk.incrementInhabitedTime(timeInhabited * this.chunkMap.pulse$collectStride); // Pulse - Stagger spawning chunk collection
+-        if (true) { // Paper - rewrite chunk system
++        if (!this.chunkMap.pulse$thunderRolled) { // Paper - rewrite chunk system // Pulse - One lightning roll per tick
+             this.level.tickThunder(chunk);
+         }
+ 
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 207c5c496cb5a2adf57ebac9d7f8e5ad2fb1a151..b5280faf0dacd7374972398e6abd34634e43b4da 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1074,14 +1074,38 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+         profilerFiller.pop();
+     }
+ 
++    // Pulse start - One lightning roll per tick
+     public void tickThunder(LevelChunk chunk) {
++        this.pulse$tickThunder(chunk, false);
++    }
++
++    /** Whether lightning is rare enough for one roll per tick for all chunks together. */
++    public boolean pulse$rollThunderOnce(final int chunks) {
++        return dev.pulsemc.pulse.ConfigManager.lightningRoll && this.spigotConfig.thunderChance >= 8 * chunks;
++    }
++
++    /**
++     * Every chunk has a chance of 1 in 100,000 per tick to be struck. Instead of rolling that for every chunk, roll once
++     * whether any of them is hit, and then which one: the odds are the same for each chunk.
++     */
++    public void pulse$rollThunder(final LevelChunk[] chunks, final int size, final java.util.function.Predicate<LevelChunk> eligible) {
++        if (size > 0 && this.isRaining() && this.random.nextInt(this.spigotConfig.thunderChance) < size) {
++            final LevelChunk chunk = chunks[this.random.nextInt(size)];
++            if (eligible.test(chunk)) {
++                this.pulse$tickThunder(chunk, true);
++            }
++        }
++    }
++
++    private void pulse$tickThunder(LevelChunk chunk, final boolean hit) {
++        // Pulse end - One lightning roll per tick
+         ChunkPos pos = chunk.getPos();
+         boolean isRaining = this.isRaining();
+         int minBlockX = pos.getMinBlockX();
+         int minBlockZ = pos.getMinBlockZ();
+         ProfilerFiller profilerFiller = Profiler.get();
+         profilerFiller.push("thunder");
+-        if (!this.paperConfig().environment.disableThunder && isRaining && this.isThundering() && this.spigotConfig.thunderChance > 0 && this.random.nextInt(this.spigotConfig.thunderChance) == 0) { // Spigot // Paper - Option to disable thunder
++        if (!this.paperConfig().environment.disableThunder && isRaining && this.isThundering() && this.spigotConfig.thunderChance > 0 && (hit || this.random.nextInt(this.spigotConfig.thunderChance) == 0)) { // Pulse - One lightning roll per tick // Spigot // Paper - Option to disable thunder
+             BlockPos blockPos = this.findLightningTargetAround(this.getBlockRandomPos(minBlockX, 0, minBlockZ, 15));
+             if (this.isRainingAt(blockPos)) {
+                 DifficultyInstance currentDifficultyAt = this.getCurrentDifficultyAt(blockPos);

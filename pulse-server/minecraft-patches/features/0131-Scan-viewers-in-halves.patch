@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 07:22:28 -0600
+Subject: [PATCH] Scan viewers in halves
+
+With few players the tracker looked at the viewers of all entities in every eighth tick, and sent whatever that changed in
+the same tick. Most of the slowest ticks were these. Entities with odd ids now have their turn half an interval later, so
+both halves are scanned as often as before.
+
+Config: performance.group-turns, performance.rest-ticks
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index e3f2029d6083596a785365d0fe439ba47648c0f9..dbdc32c7a032077dff5ea7b6b4f6fdeb3e727753 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1385,6 +1385,22 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+     // Pulse end - Rest ticks
+ 
++    // Pulse start - Scan viewers in halves
++    // Looking at everybody's viewers took about 250 us in every eighth tick, and whatever it found was sent in the same
++    // tick. With few players, entities with odd ids now have their turn half an interval later.
++    private int pulse$half = -1; // whose turn it is in this pass, -1 = everybody's
++
++    private boolean pulse$halves() {
++        final int interval = dev.pulsemc.pulse.ConfigManager.trackerChangeInterval;
++        return interval >= 8 && interval % 4 == 0 && interval == dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval && dev.pulsemc.pulse.Turns.entitiesTogether();
++    }
++
++    private boolean pulse$isSecondHalf(final int turn) {
++        final int interval = dev.pulsemc.pulse.ConfigManager.trackerChangeInterval;
++        return this.pulse$halves() && (turn + interval / 2) % interval < this.pulse$passTicks;
++    }
++    // Pulse end - Scan viewers in halves
++
+     private boolean pulse$hubUsed; // Pulse - Hub mode
+ 
+     private void newTrackerTick() {
+@@ -1408,8 +1424,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final int pulseNow = net.minecraft.server.MinecraftServer.currentTick;
+         final boolean pulseSend = dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && dev.pulsemc.pulse.Turns.entitiesTogether()
+             && (pulseNow + 3) % dev.pulsemc.pulse.ConfigManager.trackerChangeInterval >= this.pulse$passTicks
+-            && (pulseNow + 3) % dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval >= this.pulse$passTicks;
++            && (pulseNow + 3) % dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval >= this.pulse$passTicks
++            && !this.pulse$isSecondHalf(pulseNow + 3); // Pulse - Scan viewers in halves
+         // Pulse end - Rest player ticks
++        // Pulse start - Scan viewers in halves
++        final int pulseHalf = this.pulse$half = !this.pulse$halves() ? -1 : this.pulse$isSecondHalf(pulseNow + 3) ? 1 : 0;
++        // Pulse end - Scan viewers in halves
+         // Pulse start - Longer rests: look at the viewers of sleeping entities every other turn
+         this.pulse$skipSleepers = !pulseSend && dev.pulsemc.pulse.Turns.entitiesTogether()
+             && dev.pulsemc.pulse.ConfigManager.trackerChangeInterval == dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval
+@@ -1420,14 +1440,15 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final boolean pulseShared = this.pulse$prepareShared(); // Pulse - Shared broadcast frames
+         for (int i = 0, len = trackerEntities.size(); i < len; ++i) {
+             final Entity entity = trackerEntitiesRaw[i];
+-            if (pulseSkip && entity.pulse$sleepUntil >= pulseNow) continue; // Pulse - Rest player ticks
++            final boolean pulseOther = pulseHalf >= 0 && (entity.getId() & 1) != pulseHalf; // Pulse - Scan viewers in halves: not its turn
++            if ((pulseSkip || pulseOther) && entity.pulse$sleepUntil >= pulseNow) continue; // Pulse - Rest player ticks
+             final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
+             if (tracker == null) {
+                 continue;
+             }
+-            if (pulseSend && tracker.pulse$viewersSettled()) {} else // Pulse - Rest player ticks
+-            if (pulseParallel && tracker.pulse$changesFound) tracker.pulse$applyChanges(); else // Pulse - Find tracker changes by slot
+-            if (!pulseParallel || tracker.pulse$needsTick) // Pulse - Parallel entity tracker scan
++            if ((pulseSend || pulseOther) && tracker.pulse$viewersSettled()) {} else // Pulse - Rest player ticks
++            if (!pulseOther && pulseParallel && tracker.pulse$changesFound) tracker.pulse$applyChanges(); else // Pulse - Find tracker changes by slot
++            if (pulseOther || !pulseParallel || tracker.pulse$needsTick) // Pulse - Parallel entity tracker scan
+             ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$tick(((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkData().nearbyPlayers);
+             if (entity.pulse$sleepUntil >= net.minecraft.server.MinecraftServer.currentTick) continue; // Pulse - Sleeping entities
+             if (entity instanceof net.minecraft.world.entity.Mob mob && mob.pulse$recentlyFrozen() && tracker.serverEntity.pulse$unchangedSinceSent()) { // Pulse - Mob AI mode: frozen mobs have nothing to sync
+@@ -1666,6 +1687,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     private void pulse$scanRange(final Entity[] entities, final int from, final int to) {
+         for (int i = from; i < to; ++i) {
+             final Entity entity = entities[i];
++            if (this.pulse$half >= 0 && (entity.getId() & 1) != this.pulse$half) continue; // Pulse - Scan viewers in halves
+             if (this.pulse$skipSleepers && entity.pulse$sleepUntil >= net.minecraft.server.MinecraftServer.currentTick) continue; // Pulse - Longer rests
+             final TrackedEntity tracker = entity.moonrise$getTrackedEntity();
+             if (tracker != null) {
+@@ -2465,7 +2487,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         }
+ 
+         private int pulse$turn() { // Pulse - Group turns
+-            return net.minecraft.server.MinecraftServer.currentTick + 3 + dev.pulsemc.pulse.Turns.entity(this.entity.getId());
++            return net.minecraft.server.MinecraftServer.currentTick + 3 + dev.pulsemc.pulse.Turns.entity(this.entity.getId())
++                + (ChunkMap.this.pulse$half >= 0 && (this.entity.getId() & 1) != 0 ? dev.pulsemc.pulse.ConfigManager.trackerChangeInterval / 2 : 0); // Pulse - Scan viewers in halves
+         }
+ 
+         /** Whether the viewers have the current state of this entity. */

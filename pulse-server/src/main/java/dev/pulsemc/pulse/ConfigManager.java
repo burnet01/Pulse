@@ -157,6 +157,7 @@ public class ConfigManager {
     public static int spawnChunkInterval = 4;
     public static boolean spawnBackoff = true;
     public static boolean queueSpawns = true;
+    public static boolean lightningRoll = true;
     public static boolean splitJoins = true;
     public static boolean spreadChunkSaves = true;
     public static int randomTickBatch = 40;
@@ -642,6 +643,9 @@ public class ConfigManager {
             spreadChunkSaves = new Setting<>(config, "performance.chunks.spread-saves", true)
                     .validateType(Boolean.class)
                     .get();
+            lightningRoll = new Setting<>(config, "performance.chunks.single-lightning-roll", true)
+                    .validateType(Boolean.class)
+                    .get();
             randomTickBatch = new Setting<>(config, "performance.chunks.random-tick-batch", 40)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1 && val <= 40, "Random tick batch must be 1 to 40! Provided: %s")
@@ -954,6 +958,9 @@ public class ConfigManager {
                 # Autosave chunks one at a time every few ticks instead of up to 24 in one tick. Only with rest-ticks, and not
                 # in large crowds. After many chunks loaded at once, their first save can come a few minutes later.
                 spread-saves: true
+                # In a thunderstorm, roll once per tick whether lightning strikes and then where, instead of once per chunk.
+                # The odds stay the same.
+                single-lightning-roll: true
                 # Leaves left without logs decay over time. false = leaves never decay (common on factions servers).
                 leaf-decay: true
 
