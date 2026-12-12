@@ -418,3 +418,44 @@ Ticks players of the *same* world on several threads. 0072 (`parallel-world-tick
   move after a correction (same code in the Paper base). Real clients resend their position every second; the bots now do too.
 - Left on the host with it on: movement packets ~34%, tracker ~13%, natural spawning ~11%, player chunk loader ~5%.
 - Not tested: real clients, plugins, fights with many hurt players, several busy worlds.
+
+## New host and patches 0102 to 0104 (p82-p85, 2026-12-12)
+
+The test host is now a Ryzen 9 5950X (16c/32t). Numbers from the old 5600G are not comparable. Stock startup flags.
+
+1000-bot crowd in one spot, 20 TPS, no kicks, 0 wrong positions:
+
+| Player tick threads (p82, no CPU limit) | 1 | 2 | 3 | 4 | 6 | 8 |
+|---|---|---|---|---|---|---|
+| mspt | 13.8 | 12.3 | 11.0 | 10.4 | 10.0 | 9.8 |
+
+- p83 in the same test: 12.9 (1), 9.9 (4), 9.6 (8), 9.4 (16). Automatic thread count is now half the CPU threads, at most 8.
+- Limited to 4 / 8 / 12 CPU threads, p82's best was 13.4 / 12.5 / 11.3. The owner wants no more CPU-limit or thread tuning.
+- **Separate runs differ by 1-2 ms** (p83 profiled: 12.4 on, 17.3 off; p82 the same way: 11.9 and 15.3). Use `hostbench toggle` for small gains.
+- Movement packets are handled *between* ticks: about 7 ms of main thread time per tick at 1000 players that mspt does not show.
+
+Other scenes (p83, one run each, mob AI frozen):
+
+| Scene | mspt | Biggest main thread costs |
+|---|---|---|
+| 1000 spread over natural terrain, parallel ticks on | 15.8 | player ticks 27%, tracker 20%, spawning + random ticks 15%, entities 15% |
+| 300 explorers flying into new terrain (`walk`) | 18.0 then 27.5, still rising | spawning 20%, random ticks 13%, player ticks 12%, player chunk loader 10%, scheduled block ticks 10% |
+
+Patches:
+- 0102 Cheaper movement packets: `justTeleported` was never cleared after a teleport, so every later move was rolled back and redone.
+  Also skips a repeated position reset and supporting-block lookup. mspt gain not proven (within the noise).
+- 0103 Group players by chunk for spawning: "is a player near this chunk" compares occupied chunks, not every player. **Not measured.**
+  Switch for measuring: `hostbench toggle p85g 1000 20 ca.spottedleaf.moonrise.common.misc.NearbyPlayers#pulse$group`
+- 0104 Cheaper spawning and random ticks for spread out players: no scan of all players for spawn attempts far from anyone; random tick
+  range is checked every 8 ticks per chunk. **Not measured** unless a p85 result is listed below.
+
+Host bench commands: `hostbench run <label> <bots> <seconds> [crowd|spread|walk]`, `suite ... parallel`, `threads`, `toggle`.
+Extra real players do not invalidate a run, and only bot player files are wiped.
+
+Next:
+1. Explorers: scheduled block ticks (`LevelTicks.runCollectedTicks`, 8%, probably fluids in new terrain; not checked) and
+   `RegionizedPlayerChunkLoader.updateQueues` (9%).
+2. Movement packets on several threads (largest item in the crowd, risky, should be opt-in).
+3. The spread bots float over uneven ground but claim to be on it, so only 45% of their ticks qualify for parallel ticks. That is not
+   representative. The Go bots in PrimeTiers/MC-Bot (`go-mcbots`, supports 1.21.11, `swarm` package) have real physics.
+4. Mob AI on; 60 players against mc-complex.
