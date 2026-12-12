@@ -213,7 +213,7 @@ public final class HostBench extends JavaPlugin {
         command("bench label " + label + "-warmup");
         List<String> cmd = new ArrayList<>();
         if (Files.isExecutable(Path.of("/usr/bin/taskset"))) cmd.addAll(List.of("/usr/bin/taskset", "-c", BOT_CPUS));
-        cmd.addAll(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx700m", "-XX:+UseParallelGC", "-Dverify=true", "-Dreaders=4",
+        cmd.addAll(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), count > 1000 ? "-Xmx2500m" : "-Xmx700m", "-XX:+UseParallelGC", "-Dverify=true", "-Dreaders=4",
             "-cp", "bench/bots.jar", "PulseBots", "127.0.0.1", "" + Bukkit.getPort(), "774", "bench/packets.json", "" + count, "50", mode, "" + stay, "bot", "" + joinTimeout));
         bots = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         long deadline = System.currentTimeMillis() + (joinTimeout + 30) * 1000L;

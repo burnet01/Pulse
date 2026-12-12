@@ -156,6 +156,7 @@ public class ConfigManager {
     public static int spawnStateInterval = 40;
     public static int spawnChunkInterval = 4;
     public static boolean spawnBackoff = true;
+    public static boolean queueSpawns = true;
     public static int randomTickBatch = 40;
 
     // Compatibility
@@ -628,6 +629,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Spawn state refresh interval must be >= 1! Provided: %s")
                     .get();
             spawnBackoff = new Setting<>(config, "performance.spawning.back-off", true)
+                    .validateType(Boolean.class)
+                    .get();
+            queueSpawns = new Setting<>(config, "performance.spawning.queue-spawns", true)
                     .validateType(Boolean.class)
                     .get();
             randomTickBatch = new Setting<>(config, "performance.chunks.random-tick-batch", 40)
@@ -1185,6 +1189,10 @@ public class ConfigManager {
                 # A chunk in which nothing spawned for 8 tries in a row is tried half as often, down to an eighth. It is back
                 # at the normal rate as soon as something spawns there.
                 back-off: true
+            
+                # Naturally spawned mobs join the world one per quiet tick (within a few ticks) instead of all in the tick
+                # that picked them. Only with rest-ticks, and not in large crowds.
+                queue-spawns: true
             
             # Compatibility & behavior
             compatibility:
