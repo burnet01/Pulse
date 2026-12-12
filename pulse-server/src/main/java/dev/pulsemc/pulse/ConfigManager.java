@@ -80,6 +80,8 @@ public class ConfigManager {
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
     public static boolean localIdleContacts = true;
+    public static int lightTicksMoving = 5;
+    public static int lightTicksIdle = 10;
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
     public static boolean skipZeroMovement = true;
@@ -146,8 +148,10 @@ public class ConfigManager {
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
-    public static int spawnStateInterval = 4;
+    public static int spawnStateInterval = 20;
     public static int spawnChunkInterval = 4;
+    public static boolean spawnBackoff = true;
+    public static int randomTickBatch = 10;
 
     // Compatibility
     public static boolean emulateEvents = true;
@@ -487,6 +491,14 @@ public class ConfigManager {
             localIdleContacts = new Setting<>(config, "performance.players.local-idle-contacts", true)
                     .validateType(Boolean.class)
                     .get();
+            lightTicksMoving = new Setting<>(config, "performance.players.light-ticks.moving-interval", 5)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1 && 10 % val == 0, "Light tick intervals must be 1, 2, 5 or 10! Provided: %s")
+                    .get();
+            lightTicksIdle = new Setting<>(config, "performance.players.light-ticks.idle-interval", 10)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1 && 10 % val == 0, "Light tick intervals must be 1, 2, 5 or 10! Provided: %s")
+                    .get();
             idlePlayerInterval = new Setting<>(config, "performance.players.idle-check-interval", 4)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Idle check interval must be >= 1! Provided: %s")
@@ -591,9 +603,16 @@ public class ConfigManager {
             trackerThreads = pulseTrackerThreads > 0 ? pulseTrackerThreads : Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
             // Performance - Natural spawning
-            spawnStateInterval = new Setting<>(config, "performance.spawning.state-refresh-interval", 4)
+            spawnStateInterval = new Setting<>(config, "performance.spawning.state-refresh-interval", 20)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Spawn state refresh interval must be >= 1! Provided: %s")
+                    .get();
+            spawnBackoff = new Setting<>(config, "performance.spawning.back-off", true)
+                    .validateType(Boolean.class)
+                    .get();
+            randomTickBatch = new Setting<>(config, "performance.chunks.random-tick-batch", 10)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 1 && val <= 40, "Random tick batch must be 1 to 40! Provided: %s")
                     .get();
             spawnChunkInterval = new Setting<>(config, "performance.spawning.chunk-interval", 4)
                     .validateType(Integer.class)
@@ -887,6 +906,9 @@ public class ConfigManager {
                 # many chunks of a player, instead of the whole simulation distance. Entities, redstone/block ticks
                 # and lightning still run everywhere in simulation distance. 0 = vanilla (whole simulation distance).
                 random-tick-range: 4
+                # Give a chunk the random ticks of this many ticks at once instead of a few every tick. Growth rates stay the
+                # same on average. 1 = vanilla.
+                random-tick-batch: 10
                 # Leaves left without logs decay over time. false = leaves never decay (common on factions servers).
                 leaf-decay: true
 
@@ -1009,6 +1031,13 @@ public class ConfigManager {
                 idle-check-interval: 4
                 # Reuse a single loaded chunk for idle hitbox and support checks on level ground.
                 local-idle-contacts: true
+                # A player with nothing going on (no damage, effects, open menu, item in use, special blocks, ...) gets a full
+                # tick only every this many ticks, the ticks in between just advance timers. Anything that happens brings the
+                # full tick back at once. Item pickup and worn armor changes can show up that many ticks late.
+                # Allowed: 1 (= off), 2, 5, 10. idle = standing still for a second.
+                light-ticks:
+                  moving-interval: 5
+                  idle-interval: 10
             
               # Player login.
               login:
@@ -1113,7 +1142,10 @@ public class ConfigManager {
                 chunk-range: 4
                 # Recount all entities for mob caps once every this many ticks instead of every tick.
                 # Spawns in between still count against the caps. 1 = vanilla.
-                state-refresh-interval: 4
+                state-refresh-interval: 20
+                # A chunk in which nothing spawned for 8 tries in a row is tried half as often, down to an eighth. It is back
+                # at the normal rate as soon as something spawns there.
+                back-off: true
             
             # Compatibility & behavior
             compatibility:
