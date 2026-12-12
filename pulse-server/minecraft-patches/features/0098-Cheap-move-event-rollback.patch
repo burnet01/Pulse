@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 23:14:23 -0600
+Subject: [PATCH] Cheap move event rollback
+
+
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index c7034197d4b863e8b8e9fd26c3e767f6670d2ec3..9e8487f902bf207fd43d2a15b5e6773cd1ba6647 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -1741,6 +1741,12 @@ public class ServerGamePacketListenerImpl
+                                     final boolean pulse$rollback = !dev.pulsemc.pulse.ConfigManager.skipMoveRollback
+                                         || this.justTeleported
+                                         || PlayerMoveEvent.getHandlerList().getRegisteredListeners().length != 0;
++                                    // Pulse start - Cheap move event rollback: listeners see the old location, the player stays in the new section
++                                    final boolean pulse$cheapRollback = pulse$rollback && dev.pulsemc.pulse.ConfigManager.skipMoveRollback && !this.justTeleported;
++                                    if (pulse$cheapRollback) {
++                                        this.player.pulse$showAt(prevX, prevY, prevZ, prevYaw, prevPitch);
++                                    } else
++                                    // Pulse end - Cheap move event rollback
+                                     if (pulse$rollback)
+                                     // Pulse end - Skip move event rollback
+                                     this.player.absSnapTo(prevX, prevY, prevZ, prevYaw, prevPitch);
+@@ -1787,6 +1793,11 @@ public class ServerGamePacketListenerImpl
+                                         Location oldTo = to.clone();
+                                         PlayerMoveEvent event = new PlayerMoveEvent(player, from, to);
+                                         this.cserver.getPluginManager().callEvent(event);
++                                        // Pulse start - Cheap move event rollback: the player may stay where the event saw them
++                                        if (pulse$cheapRollback && (event.isCancelled() || this.justTeleported || !oldTo.equals(event.getTo()))) {
++                                            this.player.pulse$syncSection();
++                                        }
++                                        // Pulse end - Cheap move event rollback
+ 
+                                         // If the event is cancelled we move the player back to their old location.
+                                         if (event.isCancelled()) {
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index f90f316f3dd1079f6c78c4784add8fdf6a6f33d0..35c6054f01103c3d693c157a67a9ddbc85e2a6fa 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -2282,6 +2282,30 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+         this.setYHeadRot(yRot); // Paper - Update head rotation
+     }
+ 
++    // Pulse start - Cheap move event rollback
++    /**
++     * Makes the entity report another location without leaving its chunk section. Follow up with a normal position
++     * update, or {@link #pulse$syncSection()} if it stays there.
++     */
++    public final void pulse$showAt(double x, double y, double z, float yRot, float xRot) {
++        this.xo = x;
++        this.yo = y;
++        this.zo = z;
++        synchronized (this.posLock) {
++            this.position = new Vec3(x, y, z);
++        }
++        this.blockPosition = BlockPos.containing(x, y, z);
++        this.chunkPosition = new ChunkPos(this.blockPosition);
++        this.inBlockState = null;
++        this.setBoundingBox(this.makeBoundingBox());
++        this.absSnapRotationTo(yRot, xRot);
++    }
++
++    public final void pulse$syncSection() {
++        this.levelCallback.onMove();
++    }
++    // Pulse end - Cheap move event rollback
++
+     public void absSnapTo(double x, double y, double z) {
+         double d = Mth.clamp(x, -3.0E7, 3.0E7);
+         double d1 = Mth.clamp(z, -3.0E7, 3.0E7);

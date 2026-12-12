@@ -1,0 +1,9 @@
+name: HostBench
+version: 1.0
+main: dev.pulsemc.bench.HostBench
+api-version: '1.21'
+depend: [PulseBench, MoveListenerSample]
+commands:
+  hostbench:
+    permission: pulsebench.admin
+    usage: /hostbench <suite name bots seconds rounds | run label bots seconds>

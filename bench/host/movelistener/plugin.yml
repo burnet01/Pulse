@@ -1,0 +1,8 @@
+name: MoveListenerSample
+version: 1.0
+main: dev.pulsemc.bench.MoveListenerSample
+api-version: '1.21'
+commands:
+  movelistener:
+    permission: pulsebench.admin
+    usage: /movelistener <on|off>

@@ -882,7 +882,8 @@ public class ConfigManager {
                 # max-entity-cramming still works. Set to false for vanilla pushing.
                 skip-pushing: true
                 # Players are moved back to their old position and forward again around every PlayerMoveEvent. Skip that
-                # while no plugin listens to the event.
+                # while no plugin listens to the event. With listeners, plugins still see the old position, but the
+                # player is not taken out of their chunk section and put back for it.
                 skip-move-rollback: true
                 # Mobs look for their nearest player to decide despawning once every this many ticks (staggered)
                 # instead of every tick. The random far-away despawn chance is scaled to keep the same rate. 1 = vanilla.

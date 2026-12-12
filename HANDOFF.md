@@ -6,6 +6,44 @@ The goal is now **1000 players at 20 TPS, at about 10 to 15 MSPT**.
 - Every optimization is a feature patch with a config toggle.
 - Optimizations that keep vanilla behavior are on by default. Anything with a thread-safety or behavior risk is opt-in.
 
+### 1000 players in one spot: target reached (p76)
+
+| Run | Workload | Average | 30 s windows | Wrong positions |
+|---|---|---|---|---|
+| p70 | 1000 crowd | 27.5 | 28.0 / 27.0 | 0 |
+| p73 | 1000 crowd, interval 4 | 20.3 | 20.6 / 20.0 | 0 |
+| p74 | 1000 crowd, interval 4 | 15.8 | 15.0 / 16.5, then **crashed** | 0 |
+| p75 | 1000 crowd, interval 4 | 14.1, repeat 14.8 | 14.5 / 13.7, 15.2 / 14.4 | 0 |
+| p75 | 1000 crowd, interval 1 (default) | 13.6 | 13.8 / 13.3 | 0 |
+| **p76** | 1000 crowd, interval 1 (default) | **13.0** | 13.4 / 12.5 | 0 of 996,714 pairs |
+| p75 | 500 crowd, interval 4 | 8.4 | 8.5 / 8.3 | 0 |
+| **p76** | 1000 spread over three worlds, AI on | **14.15** | 14.2 / 14.1 | not checked |
+
+All at 20 TPS with no kicks. Bench settings that differ from the defaults:
+- Crowd runs: frozen mob AI, Lag Shield off, `in-place-packet-framing: true`, `max-batch-size: 512`, simulation distance 6.
+- The spread run uses normal AI and also turns on parallel worlds and player ticks, melee goal probes and narrow viewers.
+
+Read these before quoting the numbers:
+- **No plugins listen to events in the bench.** Patches 0093 and 0095 to 0097 only help while nothing listens to `PlayerMoveEvent`, `GenericGameEvent`, `PlayerInteractEvent` or `PlayerNaturallySpawnCreaturesEvent`. Most real servers have a `PlayerMoveEvent` listener. This has not been measured with one.
+- `crowd-player-interval: 4` no longer helps. Leave it at 1.
+- About 2,300 of 999,000 pairs are untracked in each 1000 crowd run. One killed bot explains about 2,000; the rest is unexplained.
+- p74 crashed because the tick thread could read a shared batch that no network thread had prepared. `SharedFrames.View.batch()` now prepares it. Builds with the 0090 to 0092 patches but without that change can crash.
+
+| Patch | What it does | Config |
+|---|---|---|
+| 0081 Shared broadcast frames | encodes a broadcast once, network threads copy each viewer's part | `performance.network.shared-broadcast-frames` |
+| 0082 to 0084 | skips an unused nearby list, visibility checks nobody needs, and uses bit masks for tracked pairs | |
+| 0085 Share player chunk tickets | one ticket per chunk instead of one per player | `performance.chunk-loading.share-player-tickets` |
+| 0086 Check changed viewer lists on workers | | `performance.tracker.parallel-list-check` |
+| 0087 Find crowd sound listeners by slot | | |
+| 0088 Skip entity pushing | no pushing between mobs and players; cramming still works | `performance.entities.skip-pushing` |
+| 0089 Batched movement statistics | | `batch-time-statistics` |
+| 0090 Find tracker changes by slot | the largest single win, p73 to p74 | `performance.tracker.slot-scan` |
+| 0091 Skip idle chunk loader ticks | | `performance.chunk-loading.skip-idle-players` |
+| 0092, 0094 | cheap checks for debug subscribers, server activity and unchanged menu slots | |
+| 0093 Skip move event rollback | players were moved back and forward again for every `PlayerMoveEvent` | `performance.entities.skip-move-rollback` |
+| 0095 to 0097 | skips game events, swing raytraces and spawn events nobody listens to | |
+
 ### KOTH crowd pass
 
 The p65 build held 20 TPS with **500 bots in one uncapped crowd at 17.93 MSPT**. Both full windows held all 500 connections. The worst full-window p95 was 35.84 MSPT. Test settings were G1, AC power, simulation distance 6, Lag Shield off, and frozen mob AI. This is a separate workload from the 19.69 MSPT spread test.
