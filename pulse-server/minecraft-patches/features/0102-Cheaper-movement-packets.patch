@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 01:07:12 -0600
+Subject: [PATCH] Cheaper movement packets
+
+
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index b2be5dc1f0c054189d7bf32c0b6e72d0e23f9d56..fc4580610874dd1d312942898ba9c8bbe0b3769b 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -1554,6 +1554,14 @@ public class ServerGamePacketListenerImpl
+                     if (this.updateAwaitingTeleport()) {
+                         this.player.absSnapRotationTo(f, f1);
+                     } else {
++                        // Pulse start - Cheaper movement packets
++                        // The flag asks whether the player was teleported while this move is handled, but nothing cleared it
++                        // after an earlier teleport. From then on every move was rolled back and redone, and a small first
++                        // step after a correction could be dropped.
++                        if (dev.pulsemc.pulse.ConfigManager.skipMoveRollback) {
++                            this.justTeleported = false;
++                        }
++                        // Pulse end - Cheaper movement packets
+                         double d = clampHorizontal(packet.getX(this.player.getX())); final double toX = d; // Paper - OBFHELPER
+                         double d1 = clampVertical(packet.getY(this.player.getY())); final double toY = d1; // Paper - OBFHELPER
+                         double d2 = clampHorizontal(packet.getZ(this.player.getZ())); final double toZ = d2; // Paper - OBFHELPER
+@@ -1729,6 +1737,14 @@ public class ServerGamePacketListenerImpl
+                                 // Paper start - Add fail move event
+                                 // Paper start - optimise out extra getCubes
+                                 boolean allowMovement = this.player.noPhysics || this.player.isSleeping() || !movedWrongly;
++                                // Pulse start - Cheaper movement packets: the move usually ended exactly there
++                                if (!didCollide && this.player.getBoundingBox() != boundingBox && dev.pulsemc.pulse.ConfigManager.skipMoveRollback) {
++                                    this.player.xo = d;
++                                    this.player.yo = d1;
++                                    this.player.zo = d2;
++                                    this.player.absSnapRotationTo(f, f1);
++                                } else
++                                // Pulse end - Cheaper movement packets
+                                 this.player.absSnapTo(d, d1, d2, f, f1); // prevent desync by tping to the set position, dropped for unknown reasons by mojang
+                                 if (!this.player.noPhysics && !this.player.isSleeping() && allowMovement) {
+                                     final AABB newBox = this.player.getBoundingBox();
+@@ -1851,7 +1867,7 @@ public class ServerGamePacketListenerImpl
+                                     this.player.level().getChunkSource().move(this.player);
+                                     Vec3 vec3 = new Vec3(this.player.getX() - x, this.player.getY() - y, this.player.getZ() - z);
+                                     this.player.setOnGroundWithMovement(packet.isOnGround(), packet.horizontalCollision(), vec3);
+-                                    this.player.doCheckFallDamage(vec3.x, vec3.y, vec3.z, packet.isOnGround());
++                                    this.player.pulse$checkFallDamageOnly(vec3.y, packet.isOnGround()); // Pulse - Cheaper movement packets: the line above found the supporting block
+                                     this.handlePlayerKnownMovement(vec3);
+                                     if (flag) {
+                                         this.player.resetFallDistance();
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 2abd2d9d4093a73c7cd3390bf11eea0df18033f5..26db1a100b81a5792602d8bde690d76a3c5ded5a 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -2063,6 +2063,16 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+         }
+     }
+ 
++    // Pulse start - Cheaper movement packets
++    /** {@link #doCheckFallDamage} for callers that just ran {@link #setOnGroundWithMovement} with the same movement. */
++    public final void pulse$checkFallDamageOnly(double y, boolean onGround) {
++        if (!this.touchingUnloadedChunk()) {
++            BlockPos onPosLegacy = this.getOnPosLegacy();
++            this.checkFallDamage(y, onGround, this.level().getBlockState(onPosLegacy), onPosLegacy);
++        }
++    }
++    // Pulse end - Cheaper movement packets
++
+     protected void checkFallDamage(double y, boolean onGround, BlockState state, BlockPos pos) {
+         if (!this.isInWater() && y < 0.0) {
+             this.fallDistance -= (float)y;

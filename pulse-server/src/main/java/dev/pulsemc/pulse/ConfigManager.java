@@ -948,7 +948,7 @@ public class ConfigManager {
                 # players online and advancements off.
                 parallel-ticks:
                   enabled: false
-                  # Including the main thread. 0 = a third of the CPU threads, at most 4.
+                  # Including the main thread. 0 = half of the CPU threads, at most 8.
                   threads: 0
                 # Time per tick for letting new players into the world. When very many join at once, the rest wait on
                 # their loading screen for at most about 15 seconds. 0 = no limit.

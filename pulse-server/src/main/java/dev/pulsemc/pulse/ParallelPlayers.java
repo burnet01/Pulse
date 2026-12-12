@@ -82,7 +82,7 @@ public final class ParallelPlayers {
             return;
         }
         final int threads = ConfigManager.parallelPlayerThreads > 0 ? ConfigManager.parallelPlayerThreads
-            : Math.clamp(Runtime.getRuntime().availableProcessors() / 3, 1, 4);
+            : Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 8); // more than 8 gain nothing with 1000 players
         if (threads < 2) {
             return;
         }

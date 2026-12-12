@@ -87,8 +87,10 @@ public final class HostBench extends JavaPlugin {
     }
 
     private static boolean affinity(String list) throws Exception {
-        return new ProcessBuilder("/usr/bin/taskset", "-acp", list, "" + ProcessHandle.current().pid())
-            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor() == 0;
+        for (int i = 0; i < 10; i++) // it fails when one of our threads ends meanwhile
+            if (new ProcessBuilder("/usr/bin/taskset", "-acp", list, "" + ProcessHandle.current().pid())
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor() == 0) return true;
+        return false;
     }
 
     /**
