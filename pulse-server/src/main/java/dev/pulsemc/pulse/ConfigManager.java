@@ -66,6 +66,7 @@ public class ConfigManager {
     public static boolean reserveReusedOutboxCapacity = true;
     public static boolean inPlacePacketFraming = false;
     public static boolean fastBroadcast = true;
+    public static boolean sharedFrames = true;
     public static boolean aggregateBroadcastMetrics = true;
     public static boolean fastLocalSoundBroadcast = true;
 
@@ -471,6 +472,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             fastBroadcast = new Setting<>(config, "performance.network.fast-entity-broadcast", true)
+                    .validateType(Boolean.class)
+                    .get();
+            sharedFrames = new Setting<>(config, "performance.network.shared-broadcast-frames", true)
                     .validateType(Boolean.class)
                     .get();
             aggregateBroadcastMetrics = new Setting<>(config, "performance.network.aggregate-broadcast-metrics", true)
@@ -910,6 +914,12 @@ public class ConfigManager {
                 aggregate-broadcast-metrics: true
                 # Classify nearby sound packets once before sending to all eligible listeners.
                 fast-local-sound-broadcast: true
+                # Encode entity movement, animation, hurt and nearby sound packets once per tick and share the bytes
+                # between all viewers: each viewer gets one buffer per tick instead of one packet per entity. The
+                # biggest win there is for crowds. Players whose connection has handlers from plugins such as ViaVersion
+                # or PacketEvents, or that a packet plugin intercepts, automatically get normal packets.
+                # Needs fast-entity-broadcast and main-thread-outbox.
+                shared-broadcast-frames: true
             
               # Chunk sending.
               chunk-sending:

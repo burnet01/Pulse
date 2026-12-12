@@ -331,6 +331,9 @@ public class PulseBuffer implements NetworkBuffer {
                 || type == net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket.class
                 || type == net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket.class
                 || type == net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundDamageEventPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket.class
+                || type == net.minecraft.network.protocol.game.ClientboundEntityEventPacket.class
                 || type == net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket.class;
         }
     };
@@ -357,6 +360,15 @@ public class PulseBuffer implements NetworkBuffer {
         }
         final var classes = packetClasses;
         return classes != null && (classes.getInt(packet.getClass()) & (BYPASS | INSTANT)) == 0;
+    }
+
+    // One viewer's part of a shared broadcast batch. Returns false if it was not queued.
+    public boolean pulse$queueShared(final SharedFrames.View view) {
+        if (!dev.pulsemc.pulse.ParallelWorlds.ownsConnection(listener) || !listener.connection.pulse$fastSend(view)) {
+            return false;
+        }
+        bufferedCount.incrementAndGet();
+        return true;
     }
 
     // Returns false if the packet was not queued; the caller then uses the normal send path.
