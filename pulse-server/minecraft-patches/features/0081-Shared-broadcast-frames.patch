@@ -1,0 +1,635 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:07:04 -0600
+Subject: [PATCH] Shared broadcast frames
+
+In a crowd every player's movement goes to every other player. Each packet was
+queued once per viewer on the tick thread and encoded, framed and buffered once
+per viewer on the network threads: about a million of each per update with 1000
+players in one place, which overloaded both and timed everyone out.
+
+Entity broadcasts are now encoded once per tick and world into a shared batch,
+with a bit mask of viewers per packet. Every viewer gets one outbox entry, and
+the network thread copies that viewer's byte ranges into a single buffer.
+Connections with plugin handlers in the pipeline, and packets that are encoded
+per player or compressed, still get normal packets in the same order.
+
+Far and crowd viewers are grouped by tick, each group with its own delta base,
+so throttled updates stay small relative moves.
+
+Config: performance.network.shared-broadcast-frames
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index b29646b89b7b37519e334e781e700280a903c8b7..4382548fe8333248df894a7181e542df513a27b2 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -3,6 +3,7 @@ package net.minecraft.network;
+ import com.google.common.collect.Queues;
+ import com.mojang.logging.LogUtils;
+ import io.netty.bootstrap.Bootstrap;
++import io.netty.buffer.ByteBuf;
+ import io.netty.channel.Channel;
+ import io.netty.channel.ChannelException;
+ import io.netty.channel.ChannelFuture;
+@@ -480,7 +481,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     // Pulse start - Fast entity broadcast
+     // Main thread, game protocol, nothing queued ahead: the packet goes straight into the outbox, exactly where
+     // send() would put it for these packet types. Otherwise returns false and the caller uses send().
+-    public boolean pulse$fastSend(final Packet<?> packet) {
++    public boolean pulse$fastSend(final Object packet) { // Pulse - Shared broadcast frames: a Packet or a SharedFrames.View
+         if (this.isPending || this.channel == null || !this.channel.isOpen() || this.packetListener == null
+             || this.packetListener.protocol() != ConnectionProtocol.PLAY || !this.pendingActions.isEmpty()) {
+             return false;
+@@ -524,6 +525,8 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                     final Object queued = batch.get(i);
+                     if (queued instanceof PulseQueued withListener) {
+                         this.doSendPacket(withListener.packet(), withListener.listener(), false);
++                    } else if (queued instanceof dev.pulsemc.pulse.network.SharedFrames.View view) { // Pulse - Shared broadcast frames
++                        this.pulse$writeShared(view);
+                     } else {
+                         this.doSendPacket((Packet<?>) queued, null, false);
+                     }
+@@ -541,6 +544,83 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     }
+     // Pulse end - Main thread network outbox
+ 
++    // Pulse start - Shared broadcast frames
++    // Event loop only. Copies this viewer's already encoded frames into one buffer and writes it where the frame
++    // encoder would have (so encryption still applies).
++    private void pulse$writeShared(final dev.pulsemc.pulse.network.SharedFrames.View view) {
++        if (!this.isConnected()) {
++            return;
++        }
++        final dev.pulsemc.pulse.network.SharedFrames.Batch batch = view.batch();
++        final int slot = view.slot();
++        final int frames = batch.frames();
++        if (!this.pulse$canWriteShared(batch.compressed())) {
++            for (int i = batch.next(slot, 0); i < frames; i = batch.next(slot, i + 1)) {
++                this.doSendPacket(batch.packet(i), null, false);
++            }
++            return;
++        }
++        int size = 0;
++        for (int i = batch.next(slot, 0); i < frames;) {
++            final int end = Math.max(i + 1, batch.runEnd(slot, i));
++            size += batch.start(end) - batch.start(i);
++            i = batch.next(slot, end);
++        }
++        final ChannelHandlerContext framed = this.channel.pipeline().context("prepender");
++        ByteBuf buffer = null;
++        for (int i = batch.next(slot, 0); i < frames;) {
++            if (batch.isPlain(i)) {
++                if (buffer != null) {
++                    framed.write(buffer, this.channel.voidPromise());
++                    buffer = null;
++                }
++                this.doSendPacket(batch.packet(i), null, false);
++                i = batch.next(slot, i + 1);
++                continue;
++            }
++            final int end = batch.runEnd(slot, i);
++            final int from = batch.start(i);
++            final int length = batch.start(end) - from;
++            if (buffer == null) {
++                buffer = this.channel.alloc().directBuffer(size);
++            }
++            buffer.writeBytes(batch.bytes(), from, length);
++            size -= length;
++            i = batch.next(slot, end);
++        }
++        if (buffer != null) {
++            framed.write(buffer, this.channel.voidPromise());
++        }
++    }
++
++    // Only when nothing but the server's own encoders would touch these packets: a plugin handler (protocol
++    // translation, packet listeners) needs to see the packets themselves.
++    private boolean pulse$canWriteShared(final boolean compressed) {
++        if (!this.channel.getClass().getName().startsWith("io.netty.")) {
++            return false;
++        }
++        boolean encoder = false;
++        boolean prepender = false;
++        boolean compress = false;
++        for (final java.util.Map.Entry<String, ChannelHandler> entry : this.channel.pipeline()) {
++            final ChannelHandler handler = entry.getValue();
++            if (!(handler instanceof ChannelOutboundHandler)) {
++                continue;
++            }
++            if (handler instanceof PacketEncoder<?> packetEncoder) {
++                encoder = packetEncoder.getClass() == PacketEncoder.class && packetEncoder.pulse$isPlay();
++            } else if (handler.getClass() == Varint21LengthFieldPrepender.class) {
++                prepender = "prepender".equals(entry.getKey());
++            } else if (handler.getClass() == CompressionEncoder.class) {
++                compress = true;
++            } else if (handler.getClass() != FlowControlHandler.class && !handler.getClass().getName().startsWith("net.minecraft.network.")) {
++                return false;
++            }
++        }
++        return encoder && prepender && compress == compressed;
++    }
++    // Pulse end - Shared broadcast frames
++
+     private void sendPacket(Packet<?> packet, @Nullable ChannelFutureListener sendListener, boolean flush) {
+         this.sentPackets++;
+         if (this.channel.eventLoop().inEventLoop()) {
+diff --git a/net/minecraft/network/PacketEncoder.java b/net/minecraft/network/PacketEncoder.java
+index 48798f8cc904eb616b8145e543f94ac00b2ec56b..ccd891d494642ca275f86aa1fd7805dc971f1306 100644
+--- a/net/minecraft/network/PacketEncoder.java
++++ b/net/minecraft/network/PacketEncoder.java
+@@ -17,6 +17,10 @@ public class PacketEncoder<T extends PacketListener> extends MessageToByteEncode
+         this.protocolInfo = protocolInfo;
+     }
+ 
++    boolean pulse$isPlay() { // Pulse - Shared broadcast frames
++        return this.protocolInfo.id() == ConnectionProtocol.PLAY;
++    }
++
+     // One byte for the uncompressed marker and up to three for the frame length.
+     static final int PULSE_FRAME_PREFIX = Varint21LengthFieldPrepender.MAX_VARINT21_BYTES + 1;
+ 
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index ec47043cdee54ba7a02c9349bd4e9508830b04c0..b668dce6f7093b9d77a4b901b7a6f84a9624f65e 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1223,6 +1223,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.entity.Entity> trackerEntities = entityLookup.trackerEntities;
+         final Entity[] trackerEntitiesRaw = trackerEntities.getRawDataUnchecked();
+         final boolean pulseParallel = this.pulse$parallelScan(trackerEntitiesRaw, trackerEntities.size()); // Pulse - Parallel entity tracker scan
++        final boolean pulseShared = this.pulse$prepareShared(); // Pulse - Shared broadcast frames
+         for (int i = 0, len = trackerEntities.size(); i < len; ++i) {
+             final Entity entity = trackerEntitiesRaw[i];
+             final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
+@@ -1239,10 +1240,100 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 tracker.serverEntity.sendChanges();
+             }
+             if (tracker.pulse$hasStale) tracker.pulse$flushStale(); // Pulse - Far viewer throttle
++            if (pulseShared && entity instanceof ServerPlayer || tracker.pulse$far != null) tracker.pulse$farTick(); // Pulse - Shared broadcast frames
+         }
++        // Pulse start - Shared broadcast frames
++        this.pulse$frames.seal(this.level);
++        this.pulse$farFrames.seal(this.level);
++        // Pulse end - Shared broadcast frames
+     }
+     // Paper end - optimise entity tracker
+ 
++    // Pulse start - Shared broadcast frames
++    public final dev.pulsemc.pulse.network.SharedFrames pulse$frames = new dev.pulsemc.pulse.network.SharedFrames();
++    // Throttled updates go into their own batch, so the frames a viewer gets from either one stay in long runs.
++    final dev.pulsemc.pulse.network.SharedFrames pulse$farFrames = new dev.pulsemc.pulse.network.SharedFrames();
++    private long[] pulse$scratch = PULSE_NO_BITS;
++    private double[] pulse$slotX = new double[0];
++    private double[] pulse$slotZ = new double[0];
++
++    /** A cleared player slot mask, valid until the next call. */
++    public long[] pulse$scratchMask() {
++        final int words = (PULSE_SLOT_OWNERS.length + 63) >>> 6;
++        if (this.pulse$scratch.length != words) {
++            this.pulse$scratch = new long[words];
++        } else {
++            java.util.Arrays.fill(this.pulse$scratch, 0L);
++        }
++        return this.pulse$scratch;
++    }
++
++    // Copies player positions into arrays indexed by slot, so distance checks don't have to load every viewer.
++    private boolean pulse$prepareShared() {
++        if (!dev.pulsemc.pulse.ConfigManager.fastBroadcast || !dev.pulsemc.pulse.network.SharedFrames.canRecord(this.level)) {
++            return false;
++        }
++        final ServerPlayer[] owners = PULSE_SLOT_OWNERS;
++        if (this.pulse$slotX.length < owners.length) {
++            this.pulse$slotX = new double[owners.length];
++            this.pulse$slotZ = new double[owners.length];
++        }
++        for (final ServerPlayer player : this.level.players()) {
++            final int slot = player.pulse$trackerSlot;
++            if (slot >= 0 && slot < this.pulse$slotX.length) {
++                this.pulse$slotX[slot] = player.getX();
++                this.pulse$slotZ[slot] = player.getZ();
++            }
++        }
++        return true;
++    }
++
++    private static volatile long[][] pulseGroups = new long[0][];
++
++    // Slots whose number modulo period equals group. Cached for the period last used.
++    private static long[] pulse$groupMask(final int period, final int group, final int words) {
++        long[][] groups = pulseGroups;
++        if (groups.length != period || groups[0].length < words) {
++            groups = new long[period][Math.max(words, 32)];
++            for (int slot = 0; slot < groups[0].length << 6; ++slot) {
++                groups[slot % period][slot >>> 6] |= 1L << slot;
++            }
++            pulseGroups = groups;
++        }
++        return groups[group];
++    }
++
++    // Far viewers of one player. They are split into one group per tick of the period, and each group has its own
++    // delta base, so a throttled update is a normal small relative move instead of an absolute position.
++    static final class PulseFar {
++        final int period;
++        long[] viewers = PULSE_NO_BITS;
++        long[] joined = PULSE_NO_BITS; // viewers that have received their group's base
++        final long[] x, y, z;
++        final byte[] yRot, xRot, head;
++        final boolean[] ground;
++
++        PulseFar(final int period) {
++            this.period = period;
++            this.x = new long[period];
++            this.y = new long[period];
++            this.z = new long[period];
++            this.yRot = new byte[period];
++            this.xRot = new byte[period];
++            this.head = new byte[period];
++            this.ground = new boolean[period];
++        }
++
++        void clear(final int slot) {
++            final int word = slot >>> 6;
++            if (word < this.viewers.length) {
++                this.viewers[word] &= ~(1L << slot);
++                this.joined[word] &= ~(1L << slot);
++            }
++        }
++    }
++    // Pulse end - Shared broadcast frames
++
+     // Pulse start - Parallel entity tracker scan
+     // Checking every tracked entity against every nearby player is the bulk of the tracker, and almost every pair is
+     // unchanged from the last tick. Worker threads run that read-only check while the main thread waits (nothing else
+@@ -1458,11 +1549,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+     // Pulse start - Tracker seen bits
+     private static final long[] PULSE_NO_BITS = new long[0];
+-    static volatile ServerPlayer[] PULSE_SLOT_OWNERS = new ServerPlayer[128]; // Pulse - Parallel world ticking: volatile
+-    private static final it.unimi.dsi.fastutil.ints.IntArrayList PULSE_FREE_SLOTS = new it.unimi.dsi.fastutil.ints.IntArrayList();
++    public static volatile ServerPlayer[] PULSE_SLOT_OWNERS = new ServerPlayer[128]; // Pulse - Parallel world ticking: volatile
++    // Pulse - Shared broadcast frames: freed slots (with the tick they were freed) are reused only after every batch
++    // that may still name them was sealed, so a new player can't receive frames meant for the previous owner.
++    private static final java.util.ArrayDeque<int[]> PULSE_FREE_SLOTS = new java.util.ArrayDeque<>();
+     private static int pulseNextSlot;
+ 
+-    static int pulse$slotOf(final ServerPlayer player) {
++    public static int pulse$slotOf(final ServerPlayer player) {
+         int slot = player.pulse$trackerSlot;
+         if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
+             return slot;
+@@ -1472,7 +1565,8 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
+             return slot;
+         }
+-        slot = PULSE_FREE_SLOTS.isEmpty() ? pulseNextSlot++ : PULSE_FREE_SLOTS.popInt();
++        final int[] free = PULSE_FREE_SLOTS.peekFirst();
++        slot = free == null || net.minecraft.server.MinecraftServer.currentTick - free[1] < 3 ? pulseNextSlot++ : PULSE_FREE_SLOTS.pollFirst()[0];
+         if (slot >= PULSE_SLOT_OWNERS.length) {
+             PULSE_SLOT_OWNERS = java.util.Arrays.copyOf(PULSE_SLOT_OWNERS, PULSE_SLOT_OWNERS.length * 2);
+         }
+@@ -1490,7 +1584,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final int slot = player.pulse$trackerSlot;
+         if (slot >= 0 && PULSE_SLOT_OWNERS[slot] == player) {
+             PULSE_SLOT_OWNERS[slot] = null;
+-            PULSE_FREE_SLOTS.add(slot);
++            PULSE_FREE_SLOTS.addLast(new int[]{slot, net.minecraft.server.MinecraftServer.currentTick});
+         }
+         player.pulse$trackerSlot = -1;
+         }
+@@ -1526,6 +1620,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             }
+             this.pulse$seen[word] |= 1L << slot;
+             this.pulse$clearStale(slot); // Pulse - Far viewer throttle: a new pairing sends the full state
++            if (this.pulse$far != null) this.pulse$far.clear(slot); // Pulse - Shared broadcast frames
+         }
+ 
+         private void pulse$clearSeen(final ServerPlayer player) {
+@@ -1534,9 +1629,236 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 this.pulse$seen[slot >>> 6] &= ~(1L << slot);
+             }
+             if (slot >= 0) this.pulse$clearStale(slot); // Pulse - Far viewer throttle
++            if (slot >= 0 && this.pulse$far != null) this.pulse$far.clear(slot); // Pulse - Shared broadcast frames
+         }
+         // Pulse end - Tracker seen bits
+ 
++        // Pulse start - Shared broadcast frames
++        @Nullable PulseFar pulse$far;
++
++        // The seen bits, checked against seenBy (bits can be left over from released slots).
++        private long[] pulse$seenMask() {
++            int count = 0;
++            for (final long word : this.pulse$seen) {
++                count += Long.bitCount(word);
++            }
++            if (count != this.seenBy.size()) {
++                java.util.Arrays.fill(this.pulse$seen, 0L);
++                for (final ServerPlayerConnection connection : this.seenBy) {
++                    final int slot = pulse$slotOf(connection.getPlayer());
++                    if ((slot >>> 6) >= this.pulse$seen.length) {
++                        this.pulse$seen = java.util.Arrays.copyOf(this.pulse$seen, Math.max((slot >>> 6) + 1, this.pulse$seen.length * 2));
++                    }
++                    this.pulse$seen[slot >>> 6] |= 1L << slot;
++                }
++            }
++            return this.pulse$seen;
++        }
++
++        private static boolean pulse$isMovement(final Packet<?> packet) {
++            return packet instanceof net.minecraft.network.protocol.game.ClientboundMoveEntityPacket
++                || packet instanceof net.minecraft.network.protocol.game.ClientboundRotateHeadPacket
++                || packet instanceof net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
++        }
++
++        private void pulse$record(final Packet<? super ClientGamePacketListener> packet) {
++            long[] mask = this.pulse$seenMask();
++            int words = mask.length;
++            final PulseFar far = this.pulse$far;
++            if (far != null && far.viewers.length != 0 && pulse$isMovement(packet)) {
++                final long[] near = ChunkMap.this.pulse$scratchMask();
++                words = Math.min(words, near.length);
++                for (int i = 0; i < words; ++i) {
++                    near[i] = i < far.viewers.length ? mask[i] & ~far.viewers[i] : mask[i];
++                }
++                mask = near;
++            }
++            pulse$count(ChunkMap.this.pulse$frames.add(ChunkMap.this.level, packet, mask, words));
++        }
++
++        private static void pulse$count(final int sent) {
++            if (sent != 0) {
++                dev.pulsemc.pulse.metrics.Metrics.logicalCounter.addAndGet(sent);
++            }
++        }
++
++        // Sends to a set of far viewers: shared if possible, one by one otherwise (a packet listener was registered or
++        // the setting was turned off while viewers were throttled).
++        private void pulse$sendFar(final Packet<? super ClientGamePacketListener> packet, final long[] mask) {
++            if (dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(packet) && dev.pulsemc.pulse.network.SharedFrames.canRecord(ChunkMap.this.level)) {
++                pulse$count(ChunkMap.this.pulse$farFrames.add(ChunkMap.this.level, packet, mask, mask.length));
++                return;
++            }
++            for (final ServerPlayerConnection connection : this.seenBy) {
++                final int slot = connection.getPlayer().pulse$trackerSlot;
++                if (slot >= 0 && (slot >>> 6) < mask.length && (mask[slot >>> 6] & (1L << slot)) != 0L) {
++                    connection.send(packet);
++                }
++            }
++        }
++
++        // Absolute position at the server's current delta base: later relative moves decode correctly from it.
++        private void pulse$syncFar(final long[] mask) {
++            this.pulse$sendFar(new net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket(this.entity.getId(),
++                new net.minecraft.world.entity.PositionMoveRotation(this.serverEntity.pulse$positionBase(), this.entity.getDeltaMovement(), this.entity.getYRot(), this.entity.getXRot()),
++                this.entity.onGround()), mask);
++            this.pulse$sendFar(new net.minecraft.network.protocol.game.ClientboundRotateHeadPacket(this.entity, this.serverEntity.pulse$sentYHeadRot()), mask);
++        }
++
++        private static boolean pulse$any(final long[] mask) {
++            for (final long word : mask) {
++                if (word != 0L) {
++                    return true;
++                }
++            }
++            return false;
++        }
++
++        // Runs after sendChanges. Viewers beyond the far (or crowd) distance are left out of the player's regular
++        // movement packets; each of them gets the accumulated change on its own tick of the period instead.
++        void pulse$farTick() {
++            PulseFar far = this.pulse$far;
++            int interval = 1;
++            double distance = 0.0;
++            if (!this.seenBy.isEmpty() && this.entity instanceof ServerPlayer && !this.entity.isPassenger() && !this.entity.isVehicle()
++                && dev.pulsemc.pulse.ConfigManager.sharedFrames && dev.pulsemc.pulse.ConfigManager.fastBroadcast) {
++                interval = dev.pulsemc.pulse.ConfigManager.farTrackInterval;
++                distance = dev.pulsemc.pulse.ConfigManager.farTrackDistance;
++                final int crowd = dev.pulsemc.pulse.ConfigManager.crowdTrackInterval;
++                final int crowdViewers = dev.pulsemc.pulse.ConfigManager.crowdTrackViewers;
++                // Leave crowd mode a bit later than it starts, so a player at the limit doesn't flip every tick.
++                if (crowd > 1 && crowd >= interval && this.seenBy.size() >= (far != null && far.period == crowd * 2 ? crowdViewers - (crowdViewers >> 3) : crowdViewers)) {
++                    interval = crowd;
++                    distance = Math.min(distance, dev.pulsemc.pulse.ConfigManager.crowdTrackDistance);
++                }
++            }
++            final int period = interval * 2; // intervals count movement updates, which players send every second tick
++            if (far != null && (interval <= 1 || far.period != period)) {
++                this.pulse$far = null;
++                if (pulse$any(far.viewers)) {
++                    this.pulse$syncFar(far.viewers);
++                }
++                far = null;
++            }
++            if (interval <= 1) {
++                return;
++            }
++            final int tick = net.minecraft.server.MinecraftServer.currentTick;
++            if (((tick + this.entity.getId()) & 7) == 0) {
++                far = this.pulse$classify(far, period, distance);
++            }
++            if (far == null || far.viewers.length == 0) {
++                return;
++            }
++
++            final int group = Math.floorMod(tick, period);
++            final long[] groupMask = pulse$groupMask(period, group, far.viewers.length);
++            final long[] joined = new long[far.viewers.length];
++            final long[] fresh = new long[far.viewers.length];
++            boolean anyJoined = false;
++            boolean anyFresh = false;
++            for (int i = 0; i < joined.length; ++i) {
++                final long turn = far.viewers[i] & groupMask[i];
++                joined[i] = turn & far.joined[i];
++                fresh[i] = turn & ~far.joined[i];
++                anyJoined |= joined[i] != 0L;
++                anyFresh |= fresh[i] != 0L;
++            }
++            if (!anyJoined && !anyFresh) {
++                return;
++            }
++            final net.minecraft.world.phys.Vec3 base = this.serverEntity.pulse$positionBase();
++            final long x = Math.round(base.x * 4096.0), y = Math.round(base.y * 4096.0), z = Math.round(base.z * 4096.0);
++            final byte yRot = this.serverEntity.pulse$sentYRot();
++            final byte xRot = this.serverEntity.pulse$sentXRot();
++            final byte head = this.serverEntity.pulse$sentYHeadRot();
++            final boolean ground = this.entity.onGround();
++            if (anyJoined) {
++                final long dx = x - far.x[group], dy = y - far.y[group], dz = z - far.z[group];
++                final boolean moved = dx != 0L || dy != 0L || dz != 0L || ground != far.ground[group];
++                final boolean rotated = yRot != far.yRot[group] || xRot != far.xRot[group];
++                final int id = this.entity.getId();
++                if (dx != (short) dx || dy != (short) dy || dz != (short) dz) {
++                    this.pulse$syncFar(joined);
++                } else {
++                    if (moved && rotated) {
++                        this.pulse$sendFar(new net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.PosRot(id, (short) dx, (short) dy, (short) dz, yRot, xRot, ground), joined);
++                    } else if (moved) {
++                        this.pulse$sendFar(new net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Pos(id, (short) dx, (short) dy, (short) dz, ground), joined);
++                    } else if (rotated) {
++                        this.pulse$sendFar(new net.minecraft.network.protocol.game.ClientboundMoveEntityPacket.Rot(id, yRot, xRot, ground), joined);
++                    }
++                    if (head != far.head[group]) {
++                        this.pulse$sendFar(new net.minecraft.network.protocol.game.ClientboundRotateHeadPacket(this.entity, head), joined);
++                    }
++                }
++            }
++            if (anyFresh) {
++                this.pulse$syncFar(fresh);
++                for (int i = 0; i < fresh.length; ++i) {
++                    far.joined[i] |= fresh[i];
++                }
++            }
++            far.x[group] = x;
++            far.y[group] = y;
++            far.z[group] = z;
++            far.yRot[group] = yRot;
++            far.xRot[group] = xRot;
++            far.head[group] = head;
++            far.ground[group] = ground;
++        }
++
++        // Splits the viewers into near and far, with two blocks of slack before a near viewer becomes far.
++        private @Nullable PulseFar pulse$classify(@Nullable PulseFar far, final int period, final double distance) {
++            final long[] seen = this.pulse$seenMask();
++            final double[] slotX = ChunkMap.this.pulse$slotX;
++            final double[] slotZ = ChunkMap.this.pulse$slotZ;
++            final double ex = this.entity.getX();
++            final double ez = this.entity.getZ();
++            final double nearSq = distance * distance;
++            final double farSq = (distance + 2.0) * (distance + 2.0);
++            final int words = Math.min(seen.length, slotX.length >>> 6);
++            if (far != null && far.viewers.length < words) {
++                far.viewers = java.util.Arrays.copyOf(far.viewers, words);
++                far.joined = java.util.Arrays.copyOf(far.joined, words);
++            }
++            long[] released = null;
++            for (int word = 0; word < words; ++word) {
++                final long old = far == null ? 0L : far.viewers[word];
++                long now = 0L;
++                for (long bits = seen[word]; bits != 0L; bits &= bits - 1) {
++                    final int slot = (word << 6) + Long.numberOfTrailingZeros(bits);
++                    final double dx = slotX[slot] - ex;
++                    final double dz = slotZ[slot] - ez;
++                    if (dx * dx + dz * dz > ((old & (1L << slot)) != 0L ? nearSq : farSq)) {
++                        now |= 1L << slot;
++                    }
++                }
++                if (now == old) {
++                    continue;
++                }
++                if (far == null) {
++                    far = this.pulse$far = new PulseFar(period);
++                    far.viewers = new long[words];
++                    far.joined = new long[words];
++                }
++                final long back = old & ~now;
++                if (back != 0L) {
++                    if (released == null) {
++                        released = new long[words];
++                    }
++                    released[word] = back;
++                    far.joined[word] &= ~back;
++                }
++                far.viewers[word] = now;
++            }
++            if (released != null) {
++                this.pulse$syncFar(released);
++            }
++            return far;
++        }
++        // Pulse end - Shared broadcast frames
++
+         // Pulse start - Far viewer throttle
+         // Player movement is sent to every viewer on every update: O(players^2) packets in crowds. Viewers farther
+         // than far-distance only get every Nth update (staggered per viewer). A viewer that missed a relative move
+@@ -1902,6 +2224,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+ 
+         @Override
+         public void sendToTrackingPlayers(Packet<? super ClientGamePacketListener> packet) {
++            // Pulse start - Shared broadcast frames
++            if (!this.seenBy.isEmpty() && dev.pulsemc.pulse.network.PulseBuffer.canFastBroadcast(packet)
++                && dev.pulsemc.pulse.network.SharedFrames.canRecord(ChunkMap.this.level)) {
++                this.pulse$record(packet);
++                return;
++            }
++            // Pulse end - Shared broadcast frames
+             // Pulse start - Far viewer throttle
+             if (packet instanceof net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket && this.pulse$hasStale) {
+                 this.pulse$hasStale = false; // absolute sync to everyone: nobody is stale anymore
+diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
+index ff9e08dc431fa75938fac7d2b169c77dfe81d74a..ae30362f823ec530224433cb29bcb989221b7b65 100644
+--- a/net/minecraft/server/level/ServerEntity.java
++++ b/net/minecraft/server/level/ServerEntity.java
+@@ -63,6 +63,11 @@ public class ServerEntity {
+     public net.minecraft.world.phys.Vec3 pulse$positionBase() { // Pulse - Far viewer throttle
+         return this.positionCodec.base;
+     }
++    // Pulse start - Shared broadcast frames
++    byte pulse$sentYRot() { return this.lastSentYRot; }
++    byte pulse$sentXRot() { return this.lastSentXRot; }
++    byte pulse$sentYHeadRot() { return this.lastSentYHeadRot; }
++    // Pulse end - Shared broadcast frames
+     private byte lastSentYRot;
+     private byte lastSentXRot;
+     private byte lastSentYHeadRot;
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index c2f0c500aeeb67e01c51ee223361801a1daeb18d..921059096ff86880e2491376086f7dbf25fb3fe0 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -369,6 +369,19 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+     }
+     // Pulse end - Fast entity broadcast
+ 
++    // Pulse start - Shared broadcast frames
++    public final void pulse$sendShared(final dev.pulsemc.pulse.network.SharedFrames.View view) {
++        if (this.processedDisconnect || this.pulseBuffer != null && this.pulseBuffer.pulse$queueShared(view)) {
++            return;
++        }
++        // Something is queued ahead of it (or the connection isn't ready): send the packets the normal way.
++        final dev.pulsemc.pulse.network.SharedFrames.Batch batch = view.batch();
++        for (int i = batch.next(view.slot(), 0); i < batch.frames(); i = batch.next(view.slot(), i + 1)) {
++            this.send(batch.packet(i), null);
++        }
++    }
++    // Pulse end - Shared broadcast frames
++
+     public void send(Packet<?> packet, @Nullable ChannelFutureListener  sendListener) {
+         if (packet == null || this.processedDisconnect) return;
+ 
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 04a829f02ebf0f74ee81a75b725d7cf3f77bcb22..ca34de94f432daad8943ec2ba0c3767775cffd95 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -976,6 +976,10 @@ public abstract class PlayerList {
+                     final boolean fastSound = dev.pulsemc.pulse.network.PulseBuffer.canFastSoundBroadcast(packet);
+                     final boolean aggregateMetrics = dev.pulsemc.pulse.ConfigManager.aggregateBroadcastMetrics;
+                     final double radiusSq = radius * radius;
++                    // Pulse start - Shared broadcast frames
++                    final net.minecraft.server.level.ChunkMap chunkMap = level.getChunkSource().chunkMap;
++                    final long[] shared = fastSound && dev.pulsemc.pulse.network.SharedFrames.canRecord(level) ? chunkMap.pulse$scratchMask() : null;
++                    // Pulse end - Shared broadcast frames
+                     final ServerPlayer[] raw = nearby.getRawDataUnchecked();
+                     final org.bukkit.entity.Entity exceptBukkit = except == null ? null : except.getBukkitEntity();
+                     int sent = 0;
+@@ -987,6 +991,13 @@ public abstract class PlayerList {
+                         final double d = x - serverPlayer.getX(), d1 = y - serverPlayer.getY(), d2 = z - serverPlayer.getZ();
+                         if (d * d + d1 * d1 + d2 * d2 < radiusSq
+                             && (exceptBukkit == null || serverPlayer.getBukkitEntity().canSee(exceptBukkit))) {
++                            if (shared != null) { // Pulse - Shared broadcast frames
++                                final int slot = net.minecraft.server.level.ChunkMap.pulse$slotOf(serverPlayer);
++                                if ((slot >>> 6) < shared.length) {
++                                    shared[slot >>> 6] |= 1L << slot;
++                                    continue;
++                                }
++                            }
+                             if (fastSound) {
+                                 sent += serverPlayer.connection.pulse$broadcastSend(packet, aggregateMetrics);
+                             } else {
+@@ -994,6 +1005,7 @@ public abstract class PlayerList {
+                             }
+                         }
+                     }
++                    if (shared != null) sent += chunkMap.pulse$frames.add(level, packet, shared, shared.length); // Pulse - Shared broadcast frames
+                     if (sent != 0) {
+                         dev.pulsemc.pulse.metrics.Metrics.logicalCounter.addAndGet(sent);
+                     }

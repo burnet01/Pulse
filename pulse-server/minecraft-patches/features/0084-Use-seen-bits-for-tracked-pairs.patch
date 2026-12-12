@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:08:25 -0600
+Subject: [PATCH] Use seen bits for tracked pairs
+
+The tracker re-checks every entity/viewer pair and looked each one up in the
+seenBy hash set: a cache miss per pair, a million pairs per pass with 1000
+players in one place. The seen bits are verified against seenBy once per pass
+and then answer directly.
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index b668dce6f7093b9d77a4b901b7a6f84a9624f65e..9f0db2e0abb5add6783f504f291c18e4bec34d39 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1612,6 +1612,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             return word < this.pulse$seen.length && (this.pulse$seen[word] & (1L << slot)) != 0L;
+         }
+ 
++        // Pulse start - Use seen bits for tracked pairs
++        // Set while the bits are known to equal seenBy (checked at the start of a pass), so the bit answers instead of
++        // a hash lookup per viewer, which is a cache miss on the connection for nearly every pair in a crowd.
++        private boolean pulse$seenExact;
++
++        private boolean pulse$isSeen(final ServerPlayer player) {
++            if (!this.pulse$maybeSeen(player)) {
++                return false;
++            }
++            return this.pulse$seenExact && player.pulse$trackerSlot >= 0 && player.connection != null && player.connection.player == player || this.seenBy.contains(player.connection);
++        }
++        // Pulse end - Use seen bits for tracked pairs
++
+         private void pulse$markSeen(final ServerPlayer player) {
+             final int slot = pulse$slotOf(player);
+             final int word = slot >>> 6;
+@@ -2028,11 +2041,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 return false; // throttled: moonrise$tick would return early as well
+             }
+             final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
++            // Pulse start - Use seen bits for tracked pairs
++            this.pulse$seenMask();
++            this.pulse$seenExact = true;
++            try {
+             for (int i = 0, len = players.size(); i < len; ++i) {
+                 if (this.pulse$pairChanges(playersRaw[i])) {
+                     return true;
+                 }
+             }
++            } finally {
++                this.pulse$seenExact = false;
++            }
++            // Pulse end - Use seen bits for tracked pairs
+             // Same bookkeeping as a full pass that changed nothing.
+             this.pulse$lastFullX = this.entity.getX();
+             this.pulse$lastFullZ = this.entity.getZ();
+@@ -2059,7 +2080,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 }
+             }
+             flag = flag && this.entity.broadcastToPlayer(player) && ChunkMap.this.isChunkTracked(player, this.entity.chunkPosition().x, this.entity.chunkPosition().z) && !pulse$hubHides(player, this.entity) && !dev.pulsemc.pulse.EntityCulling.isCulled(player, this.entity); // Pulse - Hub mode, Entity culling
+-            final boolean seen = this.pulse$maybeSeen(player) && this.seenBy.contains(player.connection);
++            final boolean seen = this.pulse$isSeen(player); // Pulse - Use seen bits for tracked pairs
+             return flag != seen;
+         }
+         // Pulse end - Parallel entity tracker scan
+@@ -2127,12 +2148,18 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 narrow ? chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.GENERAL_REALLY_SMALL) : players;
+             if (candidates != null) {
+                 final ServerPlayer[] playersRaw = candidates.getRawDataUnchecked();
++                // Pulse start - Use seen bits for tracked pairs
++                this.pulse$seenMask();
++                this.pulse$seenExact = true;
++                try {
++                // Pulse end - Use seen bits for tracked pairs
+                 for (int i = 0, len = candidates.size(); i < len; ++i) {
+                     final ServerPlayer player = playersRaw[i];
+                     if (!narrow || players.contains(player)) {
+                         this.updatePlayer(player);
+                     }
+                 }
++                } finally { this.pulse$seenExact = false; } // Pulse - Use seen bits for tracked pairs
+             }
+ 
+             if (narrow || lastChunkUpdate != currChunkUpdate || lastTrackedChunk != chunk) {
+@@ -2323,7 +2350,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 // CraftBukkit start - respect vanish API
+                 // Pulse - Throttle stable entity tracker updates: hiding an entity through the API untracks it at once,
+                 // so an already tracked pair only needs the visibility check when it is first added.
+-                if (flag && dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.pulse$maybeSeen(player) && this.seenBy.contains(player.connection)) {
++                if (flag && dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && this.pulse$isSeen(player)) { // Pulse - Use seen bits for tracked pairs
+                     // Pulse - Skip redundant tracker set operations: already visible and already paired.
+                     return;
+                 }

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:07:04 -0600
+Subject: [PATCH] Skip unused nearby player list
+
+NearbyPlayers kept a list of players within 33 chunks for every chunk: about
+4500 entries per player, updated on every chunk border crossing, and read by
+nothing. Its updates also bumped the counter that makes the entity tracker
+re-check every nearby entity.
+
+Config: performance.tracker.skip-unused-nearby-list
+
+diff --git a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
+index 1b8193587814225c2ef2c5d9e667436eb50ff6c5..9494dc5e7af17a809869bc8369454fa6025fefc6 100644
+--- a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
++++ b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
+@@ -81,6 +81,11 @@ public final class NearbyPlayers {
+         final ChunkPos chunk = player.chunkPosition();
+ 
+         for (int i = 0; i < TOTAL_MAP_TYPES; ++i) {
++            // Pulse - Skip unused nearby player list: nothing reads GENERAL (33 chunk radius, ~4500 lists per player),
++            // and keeping it cost most of every chunk border crossing.
++            if (dev.pulsemc.pulse.ConfigManager.skipUnusedNearbyList && MAP_TYPES[i] == NearbyMapType.GENERAL) {
++                continue;
++            }
+             // use 0 for default, will be updated by tickPlayer
+             (newTrackers[i] = new TrackedPlayer(player, MAP_TYPES[i])).add(chunk.x, chunk.z, 0);
+         }
+@@ -96,6 +101,7 @@ public final class NearbyPlayers {
+         }
+ 
+         for (final TrackedPlayer tracker : players) {
++            if (tracker != null) // Pulse - Skip unused nearby player list
+             tracker.remove();
+         }
+     }
+@@ -118,6 +124,7 @@ public final class NearbyPlayers {
+ 
+         final ChunkPos chunk = player.chunkPosition();
+ 
++        if (players[NearbyMapType.GENERAL.ordinal()] != null) // Pulse - Skip unused nearby player list
+         players[NearbyMapType.GENERAL.ordinal()].update(chunk.x, chunk.z, GENERAL_AREA_VIEW_DISTANCE);
+         players[NearbyMapType.GENERAL_SMALL.ordinal()].update(chunk.x, chunk.z, GENERAL_SMALL_VIEW_DISTANCE);
+         players[NearbyMapType.GENERAL_REALLY_SMALL.ordinal()].update(chunk.x, chunk.z, GENERAL_REALLY_SMALL_VIEW_DISTANCE);
+@@ -182,6 +189,8 @@ public final class NearbyPlayers {
+         }
+ 
+         public void addPlayer(final ServerPlayer player, final NearbyMapType type) {
++            // Pulse - Skip unused nearby player list: only the tracker reads the count, for these two lists
++            if (type == NearbyMapType.VIEW_DISTANCE || type == NearbyMapType.GENERAL_REALLY_SMALL || !dev.pulsemc.pulse.ConfigManager.skipUnusedNearbyList)
+             ++this.updateCount;
+ 
+             final int idx = type.ordinal();
+@@ -200,6 +209,8 @@ public final class NearbyPlayers {
+         }
+ 
+         public void removePlayer(final ServerPlayer player, final NearbyMapType type) {
++            // Pulse - Skip unused nearby player list: only the tracker reads the count, for these two lists
++            if (type == NearbyMapType.VIEW_DISTANCE || type == NearbyMapType.GENERAL_REALLY_SMALL || !dev.pulsemc.pulse.ConfigManager.skipUnusedNearbyList)
+             ++this.updateCount;
+ 
+             final int idx = type.ordinal();
