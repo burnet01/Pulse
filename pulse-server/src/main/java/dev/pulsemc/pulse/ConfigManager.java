@@ -82,7 +82,7 @@ public class ConfigManager {
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
     public static boolean localIdleContacts = true;
-    public static int lightTicksMoving = 10;
+    public static int lightTicksMoving = 20;
     public static int lightTicksIdle = 20;
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
@@ -145,6 +145,8 @@ public class ConfigManager {
     public static boolean mediumGroupSlotScan = true;
     public static boolean inlineSmallTrackerScans = true;
     public static boolean joinTickSlices = true;
+    public static boolean groupTurns = true;
+    public static boolean restTicks = true;
     public static boolean boundViewerGroups = true;
     public static boolean reusePairingAttributes = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
@@ -153,7 +155,7 @@ public class ConfigManager {
     public static int spawnStateInterval = 20;
     public static int spawnChunkInterval = 4;
     public static boolean spawnBackoff = true;
-    public static int randomTickBatch = 10;
+    public static int randomTickBatch = 20;
 
     // Compatibility
     public static boolean emulateEvents = true;
@@ -499,9 +501,9 @@ public class ConfigManager {
             localIdleContacts = new Setting<>(config, "performance.players.local-idle-contacts", true)
                     .validateType(Boolean.class)
                     .get();
-            lightTicksMoving = new Setting<>(config, "performance.players.light-ticks.moving-interval", 10)
+            lightTicksMoving = new Setting<>(config, "performance.players.light-ticks.moving-interval", 20)
                     .validateType(Integer.class)
-                    .validate(val -> val >= 1 && 10 % val == 0, "Light tick intervals must be 1, 2, 5 or 10! Provided: %s")
+                    .validate(val -> val >= 1 && 20 % val == 0, "Moving light tick interval must be 1, 2, 4, 5, 10 or 20! Provided: %s")
                     .get();
             lightTicksIdle = new Setting<>(config, "performance.players.light-ticks.idle-interval", 20)
                     .validateType(Integer.class)
@@ -562,6 +564,12 @@ public class ConfigManager {
             boundViewerGroups = new Setting<>(config, "performance.tracker.bound-viewer-groups", true)
                     .validateType(Boolean.class)
                     .get();
+            groupTurns = new Setting<>(config, "performance.group-turns", true)
+                    .validateType(Boolean.class)
+                    .get();
+            restTicks = new Setting<>(config, "performance.rest-ticks", true)
+                    .validateType(Boolean.class)
+                    .get();
             joinTickSlices = new Setting<>(config, "performance.join-tick-slices", true)
                     .validateType(Boolean.class)
                     .get();
@@ -618,7 +626,7 @@ public class ConfigManager {
             spawnBackoff = new Setting<>(config, "performance.spawning.back-off", true)
                     .validateType(Boolean.class)
                     .get();
-            randomTickBatch = new Setting<>(config, "performance.chunks.random-tick-batch", 10)
+            randomTickBatch = new Setting<>(config, "performance.chunks.random-tick-batch", 20)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1 && val <= 40, "Random tick batch must be 1 to 40! Provided: %s")
                     .get();
@@ -893,6 +901,15 @@ public class ConfigManager {
             performance:
               # Wait for all tracker and parallel player work to finish, allowing unused helpers to wake later.
               join-tick-slices: true
+              # Work that everyone only does every few ticks is done by all of them in the same tick (in groups, once there are
+              # many), instead of by a few in every tick. Costs far less in total, as the CPU has to load its code and data
+              # only once, but makes ticks less equal.
+              group-turns: true
+              # With fewer than 128 players online: look for changes to send to players every 2nd tick (players and most entities
+              # send their movement every 2nd or 3rd tick anyway), move chunk loading along every 4th tick unless many chunks
+              # are waiting, and skip the preparation of mob spawning on ticks without spawns. Velocity of players (knockback,
+              # launch pads) is never held back. Needs group-turns.
+              rest-ticks: true
             
               # Dynamic activation of brain (Pufferfish-style).
               # Mobs far from every player run goal/brain AI every N ticks instead of every tick
@@ -916,7 +933,7 @@ public class ConfigManager {
                 random-tick-range: 4
                 # Give a chunk the random ticks of this many ticks at once instead of a few every tick. Growth rates stay the
                 # same on average. 1 = vanilla.
-                random-tick-batch: 10
+                random-tick-batch: 20
                 # Leaves left without logs decay over time. false = leaves never decay (common on factions servers).
                 leaf-decay: true
 
@@ -1048,9 +1065,9 @@ public class ConfigManager {
                 # A player with nothing going on (no damage, effects, open menu, item in use, special blocks, ...) gets a full
                 # tick only every this many ticks, the ticks in between just advance timers. Anything that happens brings the
                 # full tick back at once. Items that plugins change without going through the inventory can show up that many
-                # ticks late. Allowed: 1 (= off), 2, 5, 10; idle (= standing still for a second) also 4 and 20.
+                # ticks late. Allowed: 1 (= off), 2, 4, 5, 10, 20. Idle = standing still for a second.
                 light-ticks:
-                  moving-interval: 10
+                  moving-interval: 20
                   idle-interval: 20
             
               # Player login.

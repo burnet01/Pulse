@@ -11,7 +11,33 @@
 AFK bots send a status packet once a second and keep their view fixed. The active split keeps
 the factions benchmark's 10% PvP share. Use AC power, simulation distance 6 and JFR.
 
-### Latest build p93 (2026-12-12)
+### Host campaign p94 to p97 (2026-12-12)
+
+All runs: dallas-node (5950X, stock startup command), `hostbench run <label> 60 120 mixed`, simulation distance 6, frozen AI,
+parallel player ticks off, Lag Shield off. "Cold" is the first run after a boot, "warm" the second one on the same JVM.
+Average MSPT; every run had 20 TPS, no kicks and no wrong positions.
+
+| Build | Cold | Warm | What it added |
+|---|---|---|---|
+| p93 | 1.18 | 1.06 | baseline |
+| p94 | 0.91 | 0.74 | 0114 light player ticks, 0115 batched chunk ticks, 0116 resting minecarts |
+| p95 | 0.74 | 0.66 | light ticks in the air, full tick every 10 (idle 20), 0117 sleeping entities |
+| p96 | 0.70 | 0.56 | light ticks while hurt, hovering mobs sleep, 0118 tracker and connection looks on turn |
+| p97 | 0.62 | 0.50 | 0119 group turns (p50 0.38 to 0.43, p95 1.0 to 1.4: ticks are less equal) |
+
+**Main lesson: rare work is cold work.** At 60 players the thread sleeps for 49 of 50 ms, and the CPU caches forget the
+code and data of anything that did not just run. Counters showed 5 full player ticks per server tick at about 15 us each,
+and one minecart tick every second tick at 40 us. Staggering work over ticks makes this worse. 0119 "Group turns"
+(`dev.pulsemc.pulse.Turns`) therefore puts everybody's turn in the same tick, in groups that grow with the crowd.
+
+Tools: `bench/jfrbuckets.py a.jfr <mspt> [b.jfr <mspt>]` splits the tick into parts in us, `bench/jfrtree.py a.jfr[,b.jfr] Method depth min%`
+prints call trees. Counters beat guesses: the sampled share alone does not say whether something is slow or runs often.
+
+Known side effects of the new defaults: items that a plugin changes by editing an ItemStack in place (not through the
+inventory) reach the client up to 10 ticks late (20 when standing still); entities show up at the edge of the tracking range
+up to 5 ticks late; a cart whose rail is removed notices within 4 ticks; chunks without spawns are tried less often.
+
+### Build p93 (2026-12-12)
 
 **The 0.2 MSPT target is still open.** Patch 0113, `Join completed tick slices`,
 is in outer commit `d116c86`, Minecraft commit `4650df9`. The rebuilt Paperclip jar

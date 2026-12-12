@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 04:06:35 -0600
+Subject: [PATCH] Rest ticks
+
+With everybody's turn in the same tick, the ticks in between mostly find out that there is nothing to do. With one
+group of players the tracker now runs every second tick, the player chunk loaders every fourth unless somebody has many
+chunks to go, and the mob spawning setup only on ticks on which chunks are tried. A pass knows how many ticks it stands
+for, so intervals stay as they were. A player with pending velocity gets a tracker pass in the same tick.
+Moving players get a full tick every 20 ticks instead of 10, chunks their random ticks every 20.
+
+Config: performance.rest-ticks
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+index 127827c880a6c0c344b352ec76e053d627319250..15ff5c2755c1e6e9d25d0047c2c8601689d60d67 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+@@ -266,6 +266,7 @@ public final class RegionizedPlayerChunkLoader {
+ 
+         ((ChunkSystemServerPlayer)player).moonrise$setChunkLoader(loader);
+         loader.add();
++        this.pulse$busy = true; // Pulse - Rest ticks
+     }
+ 
+     public void updatePlayer(final ServerPlayer player) {
+@@ -371,8 +372,28 @@ public final class RegionizedPlayerChunkLoader {
+         return false;
+     }
+ 
++    // Pulse start - Rest ticks
++    // Chunks travel through several queues, so this makes a chunk at the edge of the view arrive up to a second later.
++    // When somebody has more than a few rows of chunks to go (joined, teleported, flies) every tick counts.
++    private static final int PULSE_REST = 4, PULSE_BUSY = 96;
++    private int pulse$lastTick = Integer.MIN_VALUE / 2;
++    private int pulse$passTicks = 1;
++    private boolean pulse$busy;
++    // Pulse end - Rest ticks
++
+     public void tick() {
+         TickThread.ensureTickThread("Cannot tick player chunk loader async");
++        // Pulse start - Rest ticks
++        final int pulseNow = net.minecraft.server.MinecraftServer.currentTick;
++        final int pulseElapsed = pulseNow - this.pulse$lastTick;
++        if (!this.pulse$busy && pulseElapsed > 0 && pulseElapsed < PULSE_REST && pulseNow % PULSE_REST != 0
++            && dev.pulsemc.pulse.ConfigManager.skipIdleChunkLoaders && dev.pulsemc.pulse.Turns.canRest()) {
++            return;
++        }
++        this.pulse$lastTick = pulseNow;
++        this.pulse$passTicks = Math.max(1, Math.min(PULSE_REST, pulseElapsed));
++        this.pulse$busy = false;
++        // Pulse end - Rest ticks
+         long currTime = System.nanoTime();
+         for (final ServerPlayer player : new java.util.ArrayList<>(this.world.players())) {
+             final PlayerChunkLoaderData loader = ((ChunkSystemServerPlayer)player).moonrise$getChunkLoader();
+@@ -382,7 +403,7 @@ public final class RegionizedPlayerChunkLoader {
+             }
+             // Pulse start - Skip idle player chunk loader ticks
+             if (dev.pulsemc.pulse.ConfigManager.skipIdleChunkLoaders) {
+-                loader.pulse$tick(currTime);
++                this.pulse$busy |= loader.pulse$tick(currTime, this.pulse$passTicks); // Pulse - Rest ticks
+                 continue;
+             }
+             // Pulse end - Skip idle player chunk loader ticks
+@@ -756,16 +777,16 @@ public final class RegionizedPlayerChunkLoader {
+         // updates the loader right away) or a view distance changes (checked twice a second).
+         private boolean pulse$idle;
+ 
+-        void pulse$tick(final long time) {
++        boolean pulse$tick(final long time, final int passTicks) {
+             final ChunkPos pos = this.player.chunkPosition();
+-            if (pos.x != this.lastChunkX || pos.z != this.lastChunkZ || (net.minecraft.server.MinecraftServer.currentTick + 5 + dev.pulsemc.pulse.Turns.player(this.player.getId())) % 10 == 0) {
++            if (pos.x != this.lastChunkX || pos.z != this.lastChunkZ || (net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.player(this.player.getId())) % 10 < passTicks) {
+                 this.update(); // can't invoke plugin logic
+             }
+             if (this.sendQueue.isEmpty() && this.tickingQueue.isEmpty() && this.generatingQueue.isEmpty()
+                 && this.genQueue.isEmpty() && this.loadingQueue.isEmpty() && this.loadQueue.isEmpty()) {
+                 this.pulse$idle = true;
+                 this.flushDelayedTicketOps();
+-                return;
++                return false;
+             }
+             if (this.pulse$idle) {
+                 this.pulse$idle = false;
+@@ -777,6 +798,7 @@ public final class RegionizedPlayerChunkLoader {
+                 this.chunkSendLimiter.takeAllocation(before, sendRate, Integer.MAX_VALUE);
+             }
+             this.updateQueues(time);
++            return this.loadQueue.size() + this.genQueue.size() + this.sendQueue.size() > PULSE_BUSY; // Pulse - Rest ticks
+         }
+         // Pulse end - Skip idle player chunk loader ticks
+ 
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 3b344da022be4b89bf3254491181d515317c3882..7d2f492ed2d3a00de9352c5d747b154b49dcc090 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -774,6 +774,26 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     private int[] pulse$collectedSlots = new int[0];
+     public boolean pulse$fullSpawnPass; // set on ticks on which a spawn category with its own rate (animals) is due
+ 
++    /** Whether no chunk would be collected for spawning this tick. */
++    boolean pulse$noSpawnTurn() { // Pulse - Rest ticks
++        final int interval = dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
++        final long time = this.level.getGameTime();
++        if (interval <= 1 || time % interval == 0L || !dev.pulsemc.pulse.ConfigManager.spawnBackoff || !dev.pulsemc.pulse.Turns.canRest() || this.level.isThundering()) {
++            return false;
++        }
++        final int chunks = ((ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickServerLevel)this.level).moonrise$getPlayerTickingChunks().size();
++        if (dev.pulsemc.pulse.Turns.chunkGroups(chunks, interval) != 1) {
++            return false;
++        }
++        for (final it.unimi.dsi.fastutil.longs.LongIterator rates = this.level.ticksPerSpawnCategory.values().iterator(); rates.hasNext();) {
++            final long rate = rates.nextLong();
++            if (rate > interval && time % rate == 0L) {
++                return false; // a category with its own rate, such as animals, is due
++            }
++        }
++        return true;
++    }
++
+     private void pulse$collectWithBackoff(final List<LevelChunk> output, final LevelChunk[] raw, final int size) {
+         if (this.pulse$spawnWait.length < size) {
+             this.pulse$spawnWait = java.util.Arrays.copyOf(this.pulse$spawnWait, raw.length);
+@@ -788,7 +808,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         int count = 0;
+         // Pulse start - Group turns
+         final int groups = all ? 1 : dev.pulsemc.pulse.Turns.chunkGroups(size, stride);
+-        final int group = all ? 0 : dev.pulsemc.pulse.Turns.chunkGroup(Math.floorMod((int) this.level.getGameTime() + 1, stride), groups, stride);
++        final int group = all ? 0 : dev.pulsemc.pulse.Turns.chunkGroup(Math.floorMod((int) this.level.getGameTime(), stride), groups, stride);
+         for (int i = group < 0 ? size : group; i < size; i += groups) {
+         // Pulse end - Group turns
+             if (!all && wait[i] > 0) {
+@@ -1301,7 +1321,35 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+     // Pulse end - Hub mode
+ 
++    // Pulse start - Rest ticks
++    // With few players the tracker runs every second tick. Everything in it that happens every few ticks then compares
++    // with the number of ticks this pass stands for, so that no turn is lost.
++    private int pulse$lastPass = Integer.MIN_VALUE / 2;
++    int pulse$passTicks = 1;
++
++    private boolean pulse$restTracker() {
++        final int now = net.minecraft.server.MinecraftServer.currentTick;
++        final int elapsed = now - this.pulse$lastPass;
++        if ((now & 1) != 0 && elapsed == 1 && dev.pulsemc.pulse.Turns.canRest() && !dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()) {
++            boolean rest = true;
++            for (final ServerPlayer player : this.level.players()) {
++                if (player.hurtMarked) { // knockback and launches have to reach the player right away
++                    rest = false;
++                    break;
++                }
++            }
++            if (rest) {
++                return true;
++            }
++        }
++        this.pulse$lastPass = now;
++        this.pulse$passTicks = elapsed == 2 ? 2 : 1;
++        return false;
++    }
++    // Pulse end - Rest ticks
++
+     private void newTrackerTick() {
++        if (this.pulse$restTracker()) return; // Pulse - Rest ticks
+         if (dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()) this.pulse$refreshHub(); // Pulse - Hub mode
+         final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup entityLookup = (ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup)((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel)this.level).moonrise$getEntityLookup();;
+ 
+@@ -1327,7 +1375,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             }
+             if (((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$hasPlayers()
+                 || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkStatus().isOrAfter(FullChunkStatus.ENTITY_TICKING)) {
+-                tracker.serverEntity.sendChanges();
++                tracker.serverEntity.pulse$sendChanges(this.pulse$passTicks); // Pulse - Rest ticks
+             }
+             if (tracker.pulse$hasStale) tracker.pulse$flushStale(); // Pulse - Far viewer throttle
+             if (pulseShared && entity instanceof ServerPlayer || tracker.pulse$far != null) tracker.pulse$farTick(); // Pulse - Shared broadcast frames
+@@ -1994,7 +2042,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 return;
+             }
+             final int tick = net.minecraft.server.MinecraftServer.currentTick;
+-            if (((tick + 1 + dev.pulsemc.pulse.Turns.player(this.entity.getId())) & 7) == 0) { // Pulse - Group turns
++            if (((tick + dev.pulsemc.pulse.Turns.player(this.entity.getId())) & 7) == 0) { // Pulse - Group turns
+                 far = this.pulse$classify(far, period, distance);
+             }
+             if (far == null || far.viewers.length == 0) {
+@@ -2377,7 +2425,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             // before loading the lists of its chunk.
+             final int turn = this.pulse$turn();
+             if (this.lastChunkUpdate != -1L && this.lastTrackedChunk != null
+-                && turn % dev.pulsemc.pulse.ConfigManager.trackerChangeInterval != 0 && turn % dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval != 0) {
++                && turn % dev.pulsemc.pulse.ConfigManager.trackerChangeInterval >= ChunkMap.this.pulse$passTicks && turn % dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval >= ChunkMap.this.pulse$passTicks) { // Pulse - Rest ticks
+                 if (this.entity.pulse$sleepUntil >= net.minecraft.server.MinecraftServer.currentTick) {
+                     return false;
+                 }
+@@ -2408,7 +2456,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 if (changeInterval > 1 && this.lastTrackedChunk == chunk) {
+                     final double cdx = this.entity.getX() - this.pulse$lastFullX;
+                     final double cdz = this.entity.getZ() - this.pulse$lastFullZ;
+-                    if (cdx * cdx + cdz * cdz < 4.0 && this.pulse$turn() % changeInterval != 0) {
++                    if (cdx * cdx + cdz * cdz < 4.0 && this.pulse$turn() % changeInterval >= ChunkMap.this.pulse$passTicks) {
+                         return false; // deferred: moonrise$tick would return early as well
+                     }
+                 }
+@@ -2417,7 +2465,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             final int pulseInterval = dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval;
+             final double mdx = this.entity.getX() - this.pulse$lastFullX;
+             final double mdz = this.entity.getZ() - this.pulse$lastFullZ;
+-            if (!listChanged && pulseInterval > 1 && mdx * mdx + mdz * mdz < 4.0 && this.pulse$turn() % pulseInterval != 0) {
++            if (!listChanged && pulseInterval > 1 && mdx * mdx + mdz * mdz < 4.0 && this.pulse$turn() % pulseInterval >= ChunkMap.this.pulse$passTicks) {
+                 return false; // throttled: moonrise$tick would return early as well
+             }
+             // Pulse start - Find tracker changes by slot
+@@ -2520,7 +2568,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             if (pulseChange > 1 && lastChunkUpdate != currChunkUpdate && lastTrackedChunk == chunk && lastChunkUpdate != -1) {
+                 final double cdx = this.entity.getX() - this.pulse$lastFullX;
+                 final double cdz = this.entity.getZ() - this.pulse$lastFullZ;
+-                if (cdx * cdx + cdz * cdz < 4.0 && this.pulse$turn() % pulseChange != 0) {
++                if (cdx * cdx + cdz * cdz < 4.0 && this.pulse$turn() % pulseChange >= ChunkMap.this.pulse$passTicks) {
+                     return;
+                 }
+             }
+@@ -2537,7 +2585,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             if (pulseInterval > 1 && lastChunkUpdate == currChunkUpdate && lastTrackedChunk == chunk) {
+                 final double mdx = this.entity.getX() - this.pulse$lastFullX;
+                 final double mdz = this.entity.getZ() - this.pulse$lastFullZ;
+-                if (mdx * mdx + mdz * mdz < 4.0 && this.pulse$turn() % pulseInterval != 0) {
++                if (mdx * mdx + mdz * mdz < 4.0 && this.pulse$turn() % pulseInterval >= ChunkMap.this.pulse$passTicks) {
+                     return;
+                 }
+             }
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 0416e66c46133e980d3a5f2daa7b68455318509c..ffb10ede48099e2343aba02d3a51e3e6b3aba67a 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -601,6 +601,18 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+ 
+     private void tickChunks(ProfilerFiller profiler, long timeInhabited) {
+         profiler.push("naturalSpawnCount");
++        // Pulse start - Rest ticks
++        if (this.lastSpawnState != null && this.level.getGameTime() % Math.max(1, dev.pulsemc.pulse.ConfigManager.spawnStateInterval) != 0 && this.chunkMap.pulse$noSpawnTurn()) {
++            profiler.popPush("tickTickingChunks");
++            this.iterateTickingChunksFaster();
++            if (this.level.getGameRules().get(GameRules.SPAWN_MOBS) && !this.level.players().isEmpty()) {
++                profiler.popPush("customSpawners");
++                this.level.tickCustomSpawners(this.spawnEnemies);
++            }
++            profiler.pop();
++            return;
++        }
++        // Pulse end - Rest ticks
+         int naturalSpawnChunkCount = this.distanceManager.getNaturalSpawnChunkCount();
+         // Paper start - Optional per player mob spawns
+         NaturalSpawner.SpawnState spawnState;
+diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
+index 92f8b6ad4fbecf20d26c03d4a1487778cce8aa9a..8dc41ce5801512f4cbd4f9e39311148456f55585 100644
+--- a/net/minecraft/server/level/ServerEntity.java
++++ b/net/minecraft/server/level/ServerEntity.java
+@@ -123,6 +123,11 @@ public class ServerEntity {
+     // Pulse end - Mob AI mode
+ 
+     public void sendChanges() {
++        this.pulse$sendChanges(1);
++    }
++
++    /** Stands for the given number of ticks since the last call. */
++    public void pulse$sendChanges(final int ticks) { // Pulse - Rest ticks
+         // Paper start - optimise collisions
+         if (((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
+             this.teleportDelay = 9999;
+@@ -146,7 +151,7 @@ public class ServerEntity {
+ 
+         if (!this.trackedPlayers.isEmpty() && this.entity instanceof ItemFrame itemFrame /*&& this.tickCount % 10 == 0*/) { // CraftBukkit - moved tickCount below // Paper - Perf: Only tick item frames if players can see it
+             ItemStack item = itemFrame.getItem();
+-            if (this.level.paperConfig().maps.itemFrameCursorUpdateInterval > 0 && this.tickCount % this.level.paperConfig().maps.itemFrameCursorUpdateInterval == 0 && item.getItem() instanceof MapItem) { // CraftBukkit - Moved this.tickCounter % 10 logic here so item frames do not enter the other blocks // Paper - Make item frame map cursor update interval configurable
++            if (this.level.paperConfig().maps.itemFrameCursorUpdateInterval > 0 && this.tickCount % this.level.paperConfig().maps.itemFrameCursorUpdateInterval < ticks && item.getItem() instanceof MapItem) { // CraftBukkit - Moved this.tickCounter % 10 logic here so item frames do not enter the other blocks // Paper - Make item frame map cursor update interval configurable
+                 MapId mapId = itemFrame.cachedMapId; // Paper - Perf: Cache map ids on item frames
+                 MapItemSavedData savedData = MapItem.getSavedData(mapId, this.level);
+                 if (savedData != null) {
+@@ -164,7 +169,7 @@ public class ServerEntity {
+             this.sendDirtyEntityData();
+         }
+ 
+-        if (this.forceStateResync || this.tickCount % this.updateInterval == 0 || this.entity.needsSync || this.entity.getEntityData().isDirty()) { // Paper - fix desync when a player is added to the tracker
++        if (this.forceStateResync || this.tickCount % this.updateInterval < ticks || this.entity.needsSync || this.entity.getEntityData().isDirty()) { // Paper - fix desync when a player is added to the tracker
+             byte b = Mth.packDegrees(this.entity.getYRot());
+             byte b1 = Mth.packDegrees(this.entity.getXRot());
+             boolean flag = Math.abs(b - this.lastSentYRot) >= 1 || Math.abs(b1 - this.lastSentXRot) >= 1;
+@@ -180,7 +185,7 @@ public class ServerEntity {
+                 this.wasRiding = true;
+             } else if (this.entity instanceof AbstractMinecart abstractMinecart
+                 && abstractMinecart.getBehavior() instanceof NewMinecartBehavior newMinecartBehavior) {
+-                this.handleMinecartPosRot(newMinecartBehavior, b, b1, flag);
++                this.handleMinecartPosRot(newMinecartBehavior, b, b1, flag, ticks);
+             } else {
+                 this.teleportDelay++;
+                 Vec3 vec3 = this.entity.trackingPosition();
+@@ -192,7 +197,7 @@ public class ServerEntity {
+                 boolean flag1 = (vec3_dx * vec3_dx + vec3_dy * vec3_dy + vec3_dz * vec3_dz) >= 7.62939453125E-6D;
+                 // Paper end - reduce allocation of Vec3D here
+                 Packet<ClientGamePacketListener> packet = null;
+-                boolean flag2 = flag1 || this.tickCount % 60 == 0;
++                boolean flag2 = flag1 || this.tickCount % 60 < ticks;
+                 boolean flag3 = false;
+                 boolean flag4 = false;
+                 long l = this.positionCodec.encodeX(vec3);
+@@ -271,7 +276,7 @@ public class ServerEntity {
+             this.forceStateResync = false; // Paper - fix desync when a player is added to the tracker
+         }
+ 
+-        this.tickCount++;
++        this.tickCount += ticks;
+         if (this.entity.hurtMarked) {
+             // CraftBukkit start - Create PlayerVelocity event
+             boolean cancelled = false;
+@@ -297,14 +302,14 @@ public class ServerEntity {
+         }
+     }
+ 
+-    private void handleMinecartPosRot(NewMinecartBehavior behavior, byte yRot, byte xRot, boolean dirty) {
++    private void handleMinecartPosRot(NewMinecartBehavior behavior, byte yRot, byte xRot, boolean dirty, int ticks) {
+         this.sendDirtyEntityData();
+         if (behavior.lerpSteps.isEmpty()) {
+             Vec3 deltaMovement = this.entity.getDeltaMovement();
+             double d = deltaMovement.distanceToSqr(this.lastSentMovement);
+             Vec3 vec3 = this.entity.trackingPosition();
+             boolean flag = this.positionCodec.delta(vec3).lengthSqr() >= 7.6293945E-6F;
+-            boolean flag1 = flag || this.tickCount % 60 == 0;
++            boolean flag1 = flag || this.tickCount % 60 < ticks;
+             if (flag1 || dirty || d > 1.0E-7) {
+                 this.synchronizer
+                     .sendToTrackingPlayers(
