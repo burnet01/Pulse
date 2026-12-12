@@ -47,7 +47,7 @@ public final class HostBench extends JavaPlugin {
         Thread t = new Thread(() -> {
             try {
                 int count = Integer.parseInt(a[2]), seconds = Integer.parseInt(a[3]);
-                if (a[0].equals("toggle")) toggle(a[1], count, seconds, a[4], a.length > 5 ? Integer.parseInt(a[5]) : 4);
+                if (a[0].equals("toggle")) toggle(a[1], count, seconds, a[4], a.length > 5 ? Integer.parseInt(a[5]) : 4, a.length > 6 ? a[6] : "crowd");
                 else if (a[0].equals("threads")) threads(a[1], count, seconds, a[4]);
                 else if (a[0].equals("run")) run(a[1], count, seconds, a.length > 4 ? a[4] : "crowd");
                 else {
@@ -139,7 +139,7 @@ public final class HostBench extends JavaPlugin {
      * Switches one static boolean (class#field, or a ConfigManager field) off and on while the same crowd stays online.
      * Separate runs differ by 1-2 ms on a shared machine, which hides small gains. Parallel player ticks are on.
      */
-    private void toggle(String name, int count, int seconds, String what, int rounds) throws Exception {
+    private void toggle(String name, int count, int seconds, String what, int rounds, String mode) throws Exception {
         String[] w = what.contains("#") ? what.split("#") : new String[]{"dev.pulsemc.pulse.ConfigManager", what};
         var field = Class.forName(w[0]).getField(w[1]);
         var parallel = Class.forName("dev.pulsemc.pulse.ConfigManager").getField("parallelPlayerTicks");
@@ -147,9 +147,9 @@ public final class HostBench extends JavaPlugin {
         Process crowd = null;
         try {
             Path log = DIR.resolve(name + "-bots.log");
-            crowd = join(name, count, rounds * 2 * (seconds + 3) + 20, "crowd", log);
+            crowd = join(name, count, rounds * 2 * (seconds + 3) + 20, mode, log);
             if (crowd == null) return;
-            parallel.setBoolean(null, true);
+            if (mode.equals("crowd")) parallel.setBoolean(null, true);
             for (int i = 0; i < rounds * 2; i++) { // off on, on off, off on, ...
                 boolean on = (i & 1) != (i >> 1 & 1);
                 field.setBoolean(null, on);
@@ -230,6 +230,8 @@ public final class HostBench extends JavaPlugin {
         if (join(label, count, seconds + 35, mode, log) == null) return;
         command("bench label " + label);
         var recording = new jdk.jfr.Recording(jdk.jfr.Configuration.getConfiguration("profile"));
+        recording.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(1)); // ticks are far shorter than the default 10 ms
+        recording.enable("jdk.CPUTimeSample").with("throttle", "1ms");
         recording.setDestination(DIR.resolve(label + ".jfr")); recording.setDuration(Duration.ofSeconds(seconds)); recording.start();
         long[] x = cpu(); Thread.sleep(seconds * 1000L); long[] y = cpu();
         say(String.format(Locale.ROOT, "%s: machine busy %.0f%%, this server used %.1f cores, heap %d of %d MB committed", label,

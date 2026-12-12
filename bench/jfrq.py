@@ -8,23 +8,27 @@ import collections, os, pickle, subprocess, sys
 
 # Set PULSE_THREAD="Netty" (prefix) to look at other threads than the server thread.
 THREAD = os.environ.get("PULSE_THREAD", "Server thread")
+# PULSE_EVENT=jdk.CPUTimeSample reads the Linux CPU time samples instead (host runs record them every 1 ms).
+EVENT = os.environ.get("PULSE_EVENT", "jdk.ExecutionSample")
+# PULSE_IN=MinecraftServer.tickServer keeps only samples below that method: the part that mspt measures.
+INSIDE = os.environ.get("PULSE_IN")
 JFR = r"C:\Program Files\Java\jdk-25.0.2\bin\jfr.exe"
 
 
 def load(path):
-    cache = path + (".stacks.pkl" if THREAD == "Server thread" else "." + "".join(c for c in THREAD if c.isalnum()) + ".pkl")
+    cache = path + ("" if EVENT == "jdk.ExecutionSample" else "." + EVENT) + (".stacks.pkl" if THREAD == "Server thread" else "." + "".join(c for c in THREAD if c.isalnum()) + ".pkl")
     if os.path.exists(cache) and os.path.getmtime(cache) >= os.path.getmtime(path):
         with open(cache, "rb") as f:
             return pickle.load(f)
     # Stream jfr's text output instead of JSON: far less to parse.
-    proc = subprocess.Popen([JFR, "print", "--stack-depth", "96", "--events", "jdk.ExecutionSample", path],
+    proc = subprocess.Popen([JFR, "print", "--stack-depth", "96", "--events", EVENT, path],
                             stdout=subprocess.PIPE, text=True, encoding="utf8", errors="replace")
     stacks, frames, thread, in_stack = [], [], None, False
     for line in proc.stdout:
         s = line.strip()
-        if s.startswith("jdk.ExecutionSample"):
+        if s.startswith(EVENT + " {"):
             frames, thread, in_stack = [], None, False
-        elif s.startswith("sampledThread"):
+        elif s.startswith(("sampledThread", "eventThread")):
             thread = s.split('"')[1] if '"' in s else s
         elif s.startswith("stackTrace = ["):
             in_stack = True
@@ -97,6 +101,8 @@ def paths(stacks, target, depth):
 
 if __name__ == "__main__":
     stacks = load(sys.argv[1])
+    if INSIDE:
+        stacks = [st for st in stacks if any(matches(f, INSIDE) for f in st)]
     cmd, args = sys.argv[2], sys.argv[3:]
     if cmd == "top":
         top(stacks, int(args[0]) if args else 40)

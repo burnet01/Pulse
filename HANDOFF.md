@@ -2,6 +2,11 @@
 
 ## Current target (2026-12-12)
 
+**How to work (owner's rules for this goal):**
+- Every test takes 2-3 minutes in total, always profiled.
+- Take the newest profile and fix the biggest cost on the tick thread. Leave the bread crumbs.
+- Keep patching while a test runs. Never sit idle, and don't ask for permission for test work on dallas-node.
+
 60 players at 0.2 average MSPT. Use `mixed` for 21 AFK, 33 walking and 6 fighting near spawn.
 AFK bots send a status packet once a second and keep their view fixed. The active split keeps
 the factions benchmark's 10% PvP share. Use AC power, simulation distance 6 and JFR.
