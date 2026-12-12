@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 01:23:03 -0600
+Subject: [PATCH] Group players by chunk for spawning
+
+
+diff --git a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
+index 9494dc5e7af17a809869bc8369454fa6025fefc6..3a0e70a56422149e9ee8f7a6f53019c91a1a26b8 100644
+--- a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
++++ b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
+@@ -72,7 +72,136 @@ public final class NearbyPlayers {
+         this.world = world;
+     }
+ 
++    // Pulse start - Group players by chunk for spawning
++    // Spawning and random ticks ask for hundreds of chunks whether any player is near, and walked every player for the
++    // chunks where the answer is no. A crowd stands in few chunks, so compare those first. The answers are the same.
++    private int pulse$version;
++    private final PulseGroups pulse$groups = new PulseGroups();
++
++    /** Players by the chunk they are in, or null if there are too few players per chunk to gain anything. Main thread only. */
++    public PulseGroups pulse$groups() {
++        final int size = this.players.size();
++        if (size < 32) {
++            return null;
++        }
++        final PulseGroups groups = this.pulse$groups;
++        if (groups.version != this.pulse$version) {
++            groups.rebuild(this.players.keySet(), size);
++            groups.version = this.pulse$version;
++        }
++        return groups.count * 2 > size ? null : groups;
++    }
++
++    public static final class PulseGroups {
++        private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap index = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
++        private int version = -1;
++        private int count;
++        private int[] x = new int[16];
++        private int[] z = new int[16];
++        private ServerPlayer[][] members = new ServerPlayer[16][];
++        private int[] sizes = new int[16];
++
++        private PulseGroups() {
++            this.index.defaultReturnValue(-1);
++        }
++
++        private void rebuild(final Iterable<ServerPlayer> players, final int size) {
++            for (int i = 0; i < this.count; ++i) {
++                java.util.Arrays.fill(this.members[i], 0, this.sizes[i], null);
++                this.sizes[i] = 0;
++            }
++            this.count = 0;
++            this.index.clear();
++            for (final ServerPlayer player : players) {
++                final ChunkPos pos = player.chunkPosition();
++                final long key = CoordinateUtils.getChunkKey(pos.x, pos.z);
++                int group = this.index.get(key);
++                if (group < 0) {
++                    group = this.count++;
++                    if (group == this.x.length) {
++                        this.x = java.util.Arrays.copyOf(this.x, group * 2);
++                        this.z = java.util.Arrays.copyOf(this.z, group * 2);
++                        this.members = java.util.Arrays.copyOf(this.members, group * 2);
++                        this.sizes = java.util.Arrays.copyOf(this.sizes, group * 2);
++                    }
++                    this.index.put(key, group);
++                    this.x[group] = pos.x;
++                    this.z[group] = pos.z;
++                    if (this.members[group] == null) {
++                        this.members[group] = new ServerPlayer[16];
++                    }
++                }
++                final int at = this.sizes[group]++;
++                if (at == this.members[group].length) {
++                    this.members[group] = java.util.Arrays.copyOf(this.members[group], at * 2);
++                }
++                this.members[group][at] = player;
++            }
++        }
++
++        /** Whether any player is in a chunk within this square distance. */
++        public boolean anyWithin(final int chunkX, final int chunkZ, final int range) {
++            for (int i = 0; i < this.count; ++i) {
++                if (Math.abs(this.x[i] - chunkX) <= range && Math.abs(this.z[i] - chunkZ) <= range) {
++                    return true;
++                }
++            }
++            return false;
++        }
++
++        /**
++         * Whether the test accepts any player within this square chunk distance. Chunks entirely at or beyond the
++         * given distance in blocks from the middle of the chunk are skipped.
++         */
++        public boolean anyMatch(final int chunkX, final int chunkZ, final int range, final double blocks, final java.util.function.Predicate<ServerPlayer> test) {
++            final double middleX = (chunkX << 4) + 8;
++            final double middleZ = (chunkZ << 4) + 8;
++            for (int i = 0; i < this.count; ++i) {
++                if (Math.abs(this.x[i] - chunkX) > range || Math.abs(this.z[i] - chunkZ) > range || this.distanceSq(i, middleX, middleZ) >= blocks * blocks) {
++                    continue;
++                }
++                final ServerPlayer[] players = this.members[i];
++                for (int k = 0, len = this.sizes[i]; k < len; ++k) {
++                    if (test.test(players[k])) {
++                        return true;
++                    }
++                }
++            }
++            return false;
++        }
++
++        /** Squared distance to the nearest player that counts for mob spawning, or the given limit if none is closer. */
++        public double nearestSpawnPlayerSq(final double x, final double y, final double z, final double limitSq, final boolean ignoreCreative) {
++            double nearest = limitSq;
++            for (int i = 0; i < this.count; ++i) {
++                if (this.distanceSq(i, x, z) >= nearest) {
++                    continue;
++                }
++                final ServerPlayer[] players = this.members[i];
++                for (int k = 0, len = this.sizes[i]; k < len; ++k) {
++                    final ServerPlayer player = players[k];
++                    final double distance = player.distanceToSqr(x, y, z);
++                    if (distance < nearest && !player.isSpectator() && (!ignoreCreative || !player.isCreative())) {
++                        nearest = distance;
++                    }
++                }
++            }
++            return nearest;
++        }
++
++        // Horizontal distance from a point to the nearest edge of the group's chunk, squared.
++        private double distanceSq(final int group, final double x, final double z) {
++            final double minX = this.x[group] << 4;
++            final double minZ = this.z[group] << 4;
++            final double dx = x < minX ? minX - x : Math.max(0.0, x - (minX + 16.0));
++            final double dz = z < minZ ? minZ - z : Math.max(0.0, z - (minZ + 16.0));
++            return dx * dx + dz * dz;
++        }
++    }
++    // Pulse end - Group players by chunk for spawning
++
+     public void addPlayer(final ServerPlayer player) {
++        ++this.pulse$version; // Pulse - Group players by chunk for spawning
+         final TrackedPlayer[] newTrackers = new TrackedPlayer[TOTAL_MAP_TYPES];
+         if (this.players.putIfAbsent(player, newTrackers) != null) {
+             throw new IllegalStateException("Already have player " + player);
+@@ -95,6 +224,7 @@ public final class NearbyPlayers {
+     }
+ 
+     public void removePlayer(final ServerPlayer player) {
++        ++this.pulse$version; // Pulse - Group players by chunk for spawning
+         final TrackedPlayer[] players = this.players.remove(player);
+         if (players == null) {
+             return; // May be called during teleportation before the player is actually placed
+@@ -117,6 +247,7 @@ public final class NearbyPlayers {
+     }
+ 
+     public void tickPlayer(final ServerPlayer player) {
++        ++this.pulse$version; // Pulse - Group players by chunk for spawning
+         final TrackedPlayer[] players = this.players.get(player);
+         if (players == null) {
+             throw new IllegalStateException("Don't have player " + player);
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 870fe460b02d423b8efa035dba2a320eb3a75925..6eefe67258137d71a33bd0c3944bead73a601a35 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -724,6 +724,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             return false;
+         }
+ 
++        // Pulse start - Group players by chunk for spawning
++        final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.PulseGroups groups = this.level.moonrise$getNearbyPlayers().pulse$groups();
++        if (groups != null) {
++            // Only a listener can set a spawn radius above 8 chunks.
++            final boolean heard = com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent.getHandlerList().getRegisteredListeners().length != 0;
++            return groups.anyMatch(chunkPos.x, chunkPos.z, ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickConstants.PLAYER_SPAWN_TRACK_RANGE, heard ? Double.MAX_VALUE : 128.0, player -> {
++                final com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent event = player.playerNaturallySpawnedEvent;
++                return event != null && !event.isCancelled()
++                    && chunkMap.playerIsCloseEnoughForSpawning(player, chunkPos, (double) ((event.getSpawnRadius() << 4) * (event.getSpawnRadius() << 4)));
++            });
++        }
++        // Pulse end - Group players by chunk for spawning
++
+         final ServerPlayer[] raw = players.getRawDataUnchecked();
+         final int len = players.size();
+ 
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index ac509ad77774539ba8d1f0888b7823f02f1587fd..771470f48a2201a141ee9a1e1dfca8d95b465f85 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -204,6 +204,12 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         if (range == 3) {
+             return true;
+         }
++        // Pulse start - Group players by chunk for spawning
++        final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.PulseGroups groups = this.level.moonrise$getNearbyPlayers().pulse$groups();
++        if (groups != null) {
++            return groups.anyWithin(pos.x, pos.z, range);
++        }
++        // Pulse end - Group players by chunk for spawning
+         final ServerPlayer[] raw = players.getRawDataUnchecked();
+         for (int i = 0, len = players.size(); i < len; ++i) {
+             final ChunkPos playerPos = raw[i].chunkPosition();
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index b097cead4a3021026e435466c80dfca66b5a6529..55d6afd1ae4f05067a1d5a203cbda5f990e675db 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2846,6 +2846,12 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+                 final double limitSq = radius * radius;
+                 double nearest = limitSq;
+                 final ServerPlayer[] players = nearby.getRawDataUnchecked();
++                // Pulse start - Group players by chunk for spawning
++                final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.PulseGroups groups = nearbyPlayers.pulse$groups();
++                if (groups != null) {
++                    nearest = groups.nearestSpawnPlayerSq(x, y, z, limitSq, ignoreCreative);
++                } else
++                // Pulse end - Group players by chunk for spawning
+                 for (int i = 0, size = nearby.size(); i < size; ++i) {
+                     final ServerPlayer player = players[i];
+                     final double distance = player.distanceToSqr(x, y, z);
