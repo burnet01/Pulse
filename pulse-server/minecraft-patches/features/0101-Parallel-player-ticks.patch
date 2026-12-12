@@ -1,0 +1,427 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 23:56:04 -0600
+Subject: [PATCH] Parallel player ticks
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 60060e94e73fe6bde705a268464f9e0356030aee..64debc5511e0f0b89708e9a6ed0c044013095e38 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1920,6 +1920,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+                 this.isIteratingOverLevels = false;
+             }
+         }
++        // Pulse start - Parallel player ticks
++        if (dev.pulsemc.pulse.ConfigManager.parallelPlayerTicks && !this.isPaused()
++            && !(dev.pulsemc.pulse.ConfigManager.parallelWorldTicking && dev.pulsemc.pulse.ConfigManager.parallelWorldPlayerTicks)) {
++            dev.pulsemc.pulse.ParallelPlayers.tick(this.playerList.getPlayers());
++        }
++        // Pulse end - Parallel player ticks
+         this.tickConnection();
+         profilerFiller.popPush("players");
+         this.playerList.tick();
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index a2ca0e48d94a428e5737dc22403e16cc7b6e12ce..9978f3cb5d99a0e3f23adf3ca895c25ca44e31ac 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -739,6 +739,11 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         // Pulse - Idle player fast path: an idle player's own inventory is diffed only on its check ticks (clicks
+         // synchronize themselves), instead of comparing every slot every tick.
+         if (--this.containerUpdateDelay <= 0 && (this.containerMenu != this.inventoryMenu || !this.pulse$idleTick())) {
++            // Pulse start - Parallel player ticks
++            if (dev.pulsemc.pulse.ParallelPlayers.active()) {
++                if (this.containerMenu.pulse$hasChanges()) dev.pulsemc.pulse.ParallelPlayers.defer(this, this.containerMenu::broadcastChanges);
++            } else
++            // Pulse end - Parallel player ticks
+             this.containerMenu.broadcastChanges();
+             // Broadcast equipment and crafting slots when the player is in a container, fixes MC-297508
+             if (this.containerMenu != this.inventoryMenu) {
+@@ -891,6 +896,47 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     }
+     // Pulse end - Throttle player waypoint updates
+ 
++    // Pulse start - Parallel player ticks
++    /**
++     * Whether this player's next tick changes nothing but the player itself: no damage, effects, healing, hunger,
++     * digging, riding, fluids, special blocks or items, open containers, packets or events. May run on a worker
++     * thread. Things that can only be found out during the tick are queued there with ParallelPlayers.defer.
++     */
++    public final boolean pulse$canTickQuietly() {
++        if (!this.valid || this.joining || this.isSpectator() || this.getCamera() != this || this.containerMenu != this.inventoryMenu
++            || this.gameMode.pulse$isDigging() || this.sleepCounter > 0 || this.burpDelay > 0 || !this.getCooldowns().pulse$isEmpty()
++            || (this.tickCount + this.getId()) % 20 == 0 || !dev.pulsemc.pulse.ConfigManager.batchTimeStats // statistics can feed scoreboards
++            || this.pulse$waypointDirty && dev.pulsemc.pulse.ConfigManager.locatorBar
++            || !this.getShoulderEntityLeft().isEmpty() || !this.getShoulderEntityRight().isEmpty()) {
++            return false;
++        }
++        if (this.getHealth() != this.lastSentHealth || this.lastSentFood != this.foodData.getFoodLevel() || this.lastFoodSaturationZero
++            || this.getHealth() + this.getAbsorptionAmount() != this.lastRecordedHealthAndAbsorption
++            || this.foodData.getFoodLevel() != this.lastRecordedFoodLevel || this.getAirSupply() != this.lastRecordedAirLevel
++            || this.getArmorValue() != this.lastRecordedArmor || this.totalExperience != this.lastRecordedExperience
++            || this.totalExperience != this.lastSentExp || this.experienceLevel != this.lastRecordedLevel || this.oldLevel != this.experienceLevel
++            || this.maxHealthCache != this.getMaxHealth() || !this.foodData.pulse$isSteady(this) || this.getBukkitEntity().hasClientWorldBorder()) {
++            return false;
++        }
++        final ServerLevel level = this.level();
++        if (this.getY() <= level.getMinY() || level.getWorld().getEnvironment() == org.bukkit.World.Environment.NETHER && this.getY() >= 120.0
++            || level.purpurConfig.playerNetheriteFireResistanceDuration > 0 && level.getGameTime() % 20 == 0
++            || !level.getWorldBorder().isWithinBounds(this.getBoundingBox())) {
++            return false;
++        }
++        if (!this.pulse$isQuiet() || !this.pulse$touchedOnlyInertBlocks()) {
++            return false;
++        }
++        for (int i = 0, size = this.getInventory().getContainerSize(); i < size; i++) {
++            final ItemStack item = this.getInventory().getItem(i);
++            if (!item.isEmpty() && (item.getItem().pulse$ticksInInventory || item.has(DataComponents.MAP_ID))) { // maps, compasses
++                return false;
++            }
++        }
++        return true;
++    }
++    // Pulse end - Parallel player ticks
++
+     public void doTick() {
+         this.pulse$flushWaypoints(); // Pulse - Throttle player waypoint updates
+         try {
+@@ -1396,6 +1442,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+     @Override
+     public boolean hurtServer(ServerLevel level, DamageSource damageSource, float amount) {
++        if (dev.pulsemc.pulse.ParallelPlayers.defer(this, () -> this.hurtServer(level, damageSource, amount))) return false; // Pulse - Parallel player ticks
+         if (dev.pulsemc.pulse.Sotw.blocksDamage(this, damageSource)) return false; // Pulse - SOTW
+         if (this.isInvulnerableTo(level, damageSource)) {
+             return false;
+@@ -1919,6 +1966,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     @Override
+     protected void pushEntities() {
+         if (this.level().tickRateManager().runsNormally()) {
++            if (!dev.pulsemc.pulse.ConfigManager.skipEntityPushing && dev.pulsemc.pulse.ParallelPlayers.defer(this, this::pushEntities)) return; // Pulse - Parallel player ticks
+             super.pushEntities();
+         }
+     }
+diff --git a/net/minecraft/server/level/ServerPlayerGameMode.java b/net/minecraft/server/level/ServerPlayerGameMode.java
+index 9b9cdb23a55b82efbeea3ba68b8144c15791dff0..2d0026dd4089b61aa1bb020a5e6b36225f6bda0c 100644
+--- a/net/minecraft/server/level/ServerPlayerGameMode.java
++++ b/net/minecraft/server/level/ServerPlayerGameMode.java
+@@ -125,6 +125,12 @@ public class ServerPlayerGameMode {
+         return this.gameModeForPlayer.isCreative();
+     }
+ 
++    // Pulse start - Parallel player ticks
++    public boolean pulse$isDigging() {
++        return this.hasDelayedDestroy || this.isDestroyingBlock;
++    }
++    // Pulse end - Parallel player ticks
++
+     public void tick() {
+         // this.gameTicks = net.minecraft.server.MinecraftServer.currentTick; // CraftBukkit
+         this.gameTicks = (int) this.level.getLagCompensationTick(); // Paper - lag compensate eating
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index 9e8487f902bf207fd43d2a15b5e6773cd1ba6647..b2be5dc1f0c054189d7bf32c0b6e72d0e23f9d56 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -388,6 +388,20 @@ public class ServerGamePacketListenerImpl
+         }
+     }
+ 
++    // Pulse start - Parallel player ticks
++    /** Runs this tick's player body now if it only concerns the player itself. May run on a worker thread. */
++    public final boolean pulse$tickQuietly() {
++        if (this.processedDisconnect || this.waitingForSwitchToConfig || this.waitingForRespawn || this.clientLoadedTimeoutTimer > 0
++            || !this.connection.pulse$canTickPlayerOnWorldThread(this) || !this.player.pulse$canTickQuietly()) {
++            return false;
++        }
++        this.pulse$worldBodyTick = MinecraftServer.currentTick;
++        this.pulse$worldBodyFailure = null;
++        this.pulse$tickPlayerBody();
++        return true;
++    }
++    // Pulse end - Parallel player ticks
++
+     @Override
+     public void tick() {
+         if (this.isDisconnected()) return; // Paper
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 35c6054f01103c3d693c157a67a9ddbc85e2a6fa..2abd2d9d4093a73c7cd3390bf11eea0df18033f5 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -912,7 +912,7 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+         }
+ 
+         if (this instanceof ServerPlayer) this.handlePortal(); // CraftBukkit - Moved up to postTick
+-        if (this.canSpawnSprintParticle()) {
++        if (this.canSpawnSprintParticle() && !dev.pulsemc.pulse.ParallelPlayers.active()) { // Pulse - Parallel player ticks: a no-op on the server that draws from the shared random
+             this.spawnSprintParticle();
+         }
+ 
+@@ -1363,6 +1363,42 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+         return false;
+     }
+ 
++    // Pulse start - Parallel player ticks
++    /** Whether everything this entity touched since its last tick is loaded, dry and has no effect on entities. */
++    protected final boolean pulse$touchedOnlyInertBlocks() {
++        AABB box = this.getBoundingBox();
++        final Vec3 at = this.position();
++        box = box.minmax(this.getBoundingBox().move(this.oldPosition().subtract(at)));
++        for (final Entity.Movement movement : this.movementThisTick) {
++            box = box.minmax(this.getBoundingBox().move(movement.from().subtract(at))).minmax(this.getBoundingBox().move(movement.to().subtract(at)));
++        }
++        if (box.getXsize() > 4.0 || box.getYsize() > 6.0 || box.getZsize() > 4.0) {
++            return false;
++        }
++        // Collision and suffocation checks look a little further than the hitbox.
++        for (int x = Mth.floor(box.minX - 2.0) >> 4, maxX = Mth.floor(box.maxX + 2.0) >> 4; x <= maxX; ++x) {
++            for (int z = Mth.floor(box.minZ - 2.0) >> 4, maxZ = Mth.floor(box.maxZ + 2.0) >> 4; z <= maxZ; ++z) {
++                if (this.level.getChunkIfLoadedImmediately(x, z) == null) {
++                    return false;
++                }
++            }
++        }
++        final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
++        for (int x = Mth.floor(box.minX), maxX = Mth.floor(box.maxX); x <= maxX; ++x) {
++            for (int z = Mth.floor(box.minZ), maxZ = Mth.floor(box.maxZ); z <= maxZ; ++z) {
++                for (int y = Mth.floor(box.minY), maxY = Mth.floor(box.maxY); y <= maxY; ++y) {
++                    final BlockState state = this.level.getBlockStateIfLoaded(pos.set(x, y, z));
++                    if (state == null || !state.pulse$inertInside() || !state.getFluidState().isEmpty()) {
++                        return false;
++                    }
++                }
++            }
++        }
++        final BlockState below = this.level.getBlockStateIfLoaded(this.getOnPosLegacy());
++        return below != null && below.pulse$inertStepOn();
++    }
++    // Pulse end - Parallel player ticks
++
+     protected void pulse$skipBlockEffects() {
+         this.movementThisTick.clear();
+     }
+@@ -5093,11 +5129,14 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+     }
+ 
+     public BlockState getInBlockState() {
+-        if (this.inBlockState == null) {
+-            this.inBlockState = this.level().getBlockState(this.blockPosition());
++        // Pulse start - Parallel player ticks: a neighbour's tick may clear the cached state meanwhile
++        BlockState state = this.inBlockState;
++        if (state == null) {
++            this.inBlockState = state = this.level().getBlockState(this.blockPosition());
+         }
+ 
+-        return this.inBlockState;
++        return state;
++        // Pulse end - Parallel player ticks
+     }
+ 
+     public ChunkPos chunkPosition() {
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index b832f8bc36bfd8bdc02725d8dd869f802f07cfd2..4a32085263845d5929b809e6f1a64dc146130c9e 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -1380,6 +1380,8 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+ 
+     private void refreshDirtyAttributes() {
+         Set<AttributeInstance> attributesToUpdate = this.getAttributes().getAttributesToUpdate();
++        if (attributesToUpdate.isEmpty()) return; // Pulse - Parallel player ticks
++        if (this instanceof ServerPlayer player && dev.pulsemc.pulse.ParallelPlayers.defer(player, this::refreshDirtyAttributes)) return; // Pulse - Parallel player ticks
+ 
+         for (AttributeInstance attributeInstance : attributesToUpdate) {
+             this.onAttributeUpdated(attributeInstance.getAttribute());
+@@ -3604,7 +3606,52 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+     public void onAttack() {
+     }
+ 
++    // Pulse start - Parallel player ticks
++    /** The checks of {@code ServerPlayer.pulse$canTickQuietly} that need this class. */
++    protected final boolean pulse$isQuiet() {
++        if (!this.isAlive() || this.isRemoved() || this.firstTick || this.hurtTime > 0 || this.isOnFire() || this.isFreezing() || this.isInPowderSnow
++            || this.isInLiquid() || this.isPassenger() || this.isVehicle() || this.isSleeping() || this.isUsingItem() || this.isFallFlying()
++            || this.isSwimming() || this.portalProcess != null || this.autoSpinAttackTicks > 0 || this.getArrowCount() > 0 || this.getStingerCount() > 0
++            || this.getAirSupply() != this.getMaxAirSupply() || !this.activeEffects.isEmpty() || this.combatTracker.takingDamage && this.tickCount % 20 == 0
++            || !this.pulse$canSkipIdleTravel(new Vec3(this.xxa, this.yya, this.zza))) {
++            return false;
++        }
++        for (final EquipmentSlot slot : EquipmentSlot.VALUES) {
++            final ItemStack item = this.getItemBySlot(slot);
++            if (item.isEmpty()) {
++                continue;
++            }
++            if (item.is(net.minecraft.world.item.Items.TURTLE_HELMET)) {
++                return false;
++            }
++            for (final Holder<net.minecraft.world.item.enchantment.Enchantment> enchantment : item.getEnchantments().keySet()) {
++                final net.minecraft.core.component.DataComponentMap effects = enchantment.value().effects();
++                if (effects.has(net.minecraft.world.item.enchantment.EnchantmentEffectComponents.TICK)
++                    || effects.has(net.minecraft.world.item.enchantment.EnchantmentEffectComponents.LOCATION_CHANGED)) {
++                    return false;
++                }
++            }
++        }
++        return true;
++    }
++
++    private boolean pulse$equipmentChanged() {
++        for (final EquipmentSlot slot : EquipmentSlot.VALUES) {
++            if (this.equipmentHasChanged(this.lastEquipmentItems.get(slot), this.getItemBySlot(slot))) {
++                return true;
++            }
++        }
++        return false;
++    }
++    // Pulse end - Parallel player ticks
++
+     public void detectEquipmentUpdates() {
++        // Pulse start - Parallel player ticks
++        if (this instanceof ServerPlayer player && dev.pulsemc.pulse.ParallelPlayers.active()) {
++            if (this.pulse$equipmentChanged()) dev.pulsemc.pulse.ParallelPlayers.defer(player, this::detectEquipmentUpdates);
++            return;
++        }
++        // Pulse end - Parallel player ticks
+         Map<EquipmentSlot, ItemStack> map = this.collectEquipmentChanges();
+         if (map != null) {
+             this.handleHandSwap(map);
+@@ -3826,7 +3873,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         }
+ 
+         final boolean pulseIdle = this.pulse$idleTick(); // Pulse - Idle player fast path
+-        if (pulseIdle) this.pulse$skipBlockEffects(); else // Pulse - Idle player fast path
++        if (pulseIdle || this instanceof ServerPlayer && dev.pulsemc.pulse.ParallelPlayers.active()) this.pulse$skipBlockEffects(); else // Pulse - Idle player fast path // Pulse - Parallel player ticks: these players only touched inert blocks
+         if (!this.level().isClientSide() || this.isLocalInstanceAuthoritative()) {
+             this.applyEffectsFromBlocks();
+         }
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index e87f3c36621fab8420cd404f45f6dd1a6190455c..3ff3d4ca6874a691eedb69808b3f8968153ed0b1 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -421,6 +421,7 @@ public abstract class Player extends Avatar implements ContainerUser {
+                 pose = Pose.SWIMMING;
+             }
+ 
++            if (pose != this.getPose() && this instanceof net.minecraft.server.level.ServerPlayer player && dev.pulsemc.pulse.ParallelPlayers.defer(player, this::updatePlayerPose)) return; // Pulse - Parallel player ticks
+             this.setPose(pose);
+         }
+     }
+@@ -556,6 +557,18 @@ public abstract class Player extends Avatar implements ContainerUser {
+             List<Entity> entities = dev.pulsemc.pulse.ConfigManager.playerTouchIndex
+                 ? this.level().getEntities(this, aabb, PULSE_TOUCH_CANDIDATE)
+                 : this.level().getEntities(this, aabb);
++            // Pulse start - Parallel player ticks
++            if (!entities.isEmpty() && !(this instanceof net.minecraft.server.level.ServerPlayer player && dev.pulsemc.pulse.ParallelPlayers.defer(player, () -> this.pulse$touchAll(entities)))) {
++                this.pulse$touchAll(entities);
++            }
++        }
++
++        this.handleShoulderEntities();
++    }
++
++    private void pulse$touchAll(final List<Entity> entities) {
++        {
++            // Pulse end - Parallel player ticks
+             List<Entity> list = Lists.newArrayList();
+ 
+             for (Entity entity : entities) {
+@@ -570,8 +583,6 @@ public abstract class Player extends Avatar implements ContainerUser {
+                 this.touch(Util.getRandom(list, this.random));
+             }
+         }
+-
+-        this.handleShoulderEntities();
+     }
+ 
+     protected void tickRegeneration() {
+diff --git a/net/minecraft/world/food/FoodData.java b/net/minecraft/world/food/FoodData.java
+index 5fa21ff6624df90925a6850f9f9f092396ed8b83..a7de924504132dcbffbfca31b5a1b5dc2f6b7015 100644
+--- a/net/minecraft/world/food/FoodData.java
++++ b/net/minecraft/world/food/FoodData.java
+@@ -46,6 +46,16 @@ public class FoodData {
+     }
+     // CraftBukkit end
+ 
++    // Pulse start - Parallel player ticks
++    /** Whether {@link #tick} neither changes health or food nor fires an event. */
++    public boolean pulse$isSteady(final ServerPlayer player) {
++        return this.exhaustionLevel <= 4.0F && this.foodLevel > 0 && this.saturationLevel > 0.0F
++            && (!player.isHurt() || player.level().getDifficulty() != Difficulty.PEACEFUL
++                && (this.foodLevel < 18 || this.tickTimer + 1 < Math.min(this.saturatedRegenRate, this.unsaturatedRegenRate))) // no healing due yet
++            && (player.level().getDifficulty() != Difficulty.PEACEFUL || !this.needsFood());
++    }
++    // Pulse end - Parallel player ticks
++
+     public void tick(ServerPlayer player) {
+         ServerLevel serverLevel = player.level();
+         Difficulty difficulty = serverLevel.getDifficulty();
+diff --git a/net/minecraft/world/inventory/AbstractContainerMenu.java b/net/minecraft/world/inventory/AbstractContainerMenu.java
+index acb8740b63f2d72689833c74a36ea89d7053b5a5..5d80217c323fd8dac03588be3ade0c3a927d7e1e 100644
+--- a/net/minecraft/world/inventory/AbstractContainerMenu.java
++++ b/net/minecraft/world/inventory/AbstractContainerMenu.java
+@@ -256,6 +256,22 @@ public abstract class AbstractContainerMenu {
+         return list;
+     }
+ 
++    // Pulse start - Parallel player ticks
++    /** Whether {@link #broadcastChanges()} would do anything. */
++    public final boolean pulse$hasChanges() {
++        if (!this.dataSlots.isEmpty() || !this.suppressRemoteUpdates && !this.remoteCarried.matches(this.getCarried())) {
++            return true;
++        }
++        for (int i = 0; i < this.slots.size(); i++) {
++            final ItemStack item = this.slots.get(i).getItem();
++            if (!ItemStack.matches(this.lastSlots.get(i), item) || !this.suppressRemoteUpdates && !this.remoteSlots.get(i).matches(item)) {
++                return true;
++            }
++        }
++        return false;
++    }
++    // Pulse end - Parallel player ticks
++
+     public void broadcastChanges() {
+         for (int i = 0; i < this.slots.size(); i++) {
+             ItemStack item = this.slots.get(i).getItem();
+diff --git a/net/minecraft/world/item/Item.java b/net/minecraft/world/item/Item.java
+index a97923a94eb8a63b9a2ece6d46b8b19dd4cfb866..50f53187525f60f12fe65718b194014ce7a83a05 100644
+--- a/net/minecraft/world/item/Item.java
++++ b/net/minecraft/world/item/Item.java
+@@ -278,6 +278,23 @@ public class Item implements FeatureElement, ItemLike {
+         return this.craftingRemainingItem == null ? ItemStack.EMPTY : new ItemStack(this.craftingRemainingItem);
+     }
+ 
++    // Pulse start - Parallel player ticks
++    private static final ClassValue<Boolean> PULSE_TICKS_IN_INVENTORY = new ClassValue<>() {
++        @Override
++        protected Boolean computeValue(Class<?> type) {
++            for (; type != null && type != Item.class; type = type.getSuperclass()) {
++                try {
++                    type.getDeclaredMethod("inventoryTick", ItemStack.class, ServerLevel.class, Entity.class, EquipmentSlot.class);
++                    return true;
++                } catch (final NoSuchMethodException ignored) {
++                }
++            }
++            return false;
++        }
++    };
++    public final boolean pulse$ticksInInventory = PULSE_TICKS_IN_INVENTORY.get(this.getClass());
++    // Pulse end - Parallel player ticks
++
+     public void inventoryTick(ItemStack stack, ServerLevel level, Entity entity, @Nullable EquipmentSlot slot) {
+     }
+ 
+diff --git a/net/minecraft/world/item/ItemCooldowns.java b/net/minecraft/world/item/ItemCooldowns.java
+index 183b85bd0444032b247457a0fbedeb78c91285ea..52f72787e55df2cbd0106e9a68b320afa96dce0a 100644
+--- a/net/minecraft/world/item/ItemCooldowns.java
++++ b/net/minecraft/world/item/ItemCooldowns.java
+@@ -30,6 +30,12 @@ public class ItemCooldowns {
+         }
+     }
+ 
++    // Pulse start - Parallel player ticks
++    public boolean pulse$isEmpty() {
++        return this.cooldowns.isEmpty();
++    }
++    // Pulse end - Parallel player ticks
++
+     public void tick() {
+         this.tickCount++;
+         if (!this.cooldowns.isEmpty()) {

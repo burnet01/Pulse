@@ -148,6 +148,12 @@ public class PulseBots {
         if (VERIFY) { 
             // Lag shows up as errors that go away once the backlog drains, a desync as errors that stay.
             workloadStarted.set(false);
+            // A real client repeats its position every second while standing still. Without that, a step the server
+            // ignored (the first one after a correction) would stay wrong forever.
+            Thread.sleep(1000);
+            for (Bot b : bots) if (b.spawned && !b.closed) try {
+                synchronized (b) { b.send(id("play", "serverbound", "move_player_pos"), new Buf().f64(b.x).f64(b.y).f64(b.z).u8(1)); b.flush(); }
+            } catch (IOException e) { b.close("reminder " + e); }
             long stopped = System.nanoTime(), bad = -1;
             for (int i = 0; i < 80; i++) {
                 Thread.sleep(250);
