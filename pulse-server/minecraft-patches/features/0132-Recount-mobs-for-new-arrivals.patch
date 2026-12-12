@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 08:01:22 -0600
+Subject: [PATCH] Recount mobs for new arrivals
+
+The number of mobs around each player is only counted every spawn-state-interval ticks. A player who just joined, changed
+worlds or teleported had none until the next count, so the chunks around them could fill up to the mob cap once more: with
+60 bots joining again and again, 40 squids lived next to a cap of 5. Those players now trigger a count. Mobs that wait in the
+spawn queue are counted as well.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 191ec86ec024fb03c87c0ba118fe6ae21c9fa282..1f0c177019083e93fe39d351689cce59026c3ae4 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -611,6 +611,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             || mob instanceof net.minecraft.world.entity.animal.feline.Ocelot) { // has its own spawn reason
+             return false;
+         }
++        if (mob.spawnReason == null) mob.spawnReason = org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL; // Pulse - Recount mobs for new arrivals: only those are counted
+         this.pulse$spawnQueue.add(mob);
+         return true;
+     }
+@@ -627,6 +628,25 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+     }
+     // Pulse end - Queue spawned mobs
+ 
++    // Pulse start - Recount mobs for new arrivals
++    // The number of mobs around each player is reused between counts. Somebody who just joined, changed worlds or
++    // teleported has none yet or those of another place, and every chunk around them alone would fill up to the cap again.
++    private boolean pulse$hasArrivals() {
++        if (this.level.paperConfig().entities.spawning.perPlayerMobSpawns) {
++            for (final ServerPlayer player : this.level.players()) {
++                if (!player.pulse$hasMobCounts()) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++
++    private Iterable<Entity> pulse$mobsToCount() {
++        return this.pulse$spawnQueue.isEmpty() ? this.level.getAllEntities() : com.google.common.collect.Iterables.concat(this.level.getAllEntities(), this.pulse$spawnQueue);
++    }
++    // Pulse end - Recount mobs for new arrivals
++
+     private void tickChunks(ProfilerFiller profiler, long timeInhabited) {
+         this.pulse$addQueuedSpawn(); // Pulse - Queue spawned mobs
+         this.chunkMap.pulse$prepareThunder(); // Pulse - One lightning roll per tick
+@@ -651,13 +671,17 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         // largest fixed cost of spawning. Spawns made in between are still added to the reused state and to the
+         // per-player backoff counts, so reuse can only make spawning slightly more conservative, never exceed caps.
+         final int pulseStateInterval = dev.pulsemc.pulse.ConfigManager.spawnStateInterval;
+-        if (pulseStateInterval > 1 && this.lastSpawnState != null && dev.pulsemc.pulse.Turns.spawnStateClock(this.level.getGameTime()) % pulseStateInterval != 0) {
++        if (pulseStateInterval > 1 && this.lastSpawnState != null && dev.pulsemc.pulse.Turns.spawnStateClock(this.level.getGameTime()) % pulseStateInterval != 0 && !this.pulse$hasArrivals()) { // Pulse - Recount mobs for new arrivals
+             spawnState = this.lastSpawnState;
+         } else
+         // Pulse end - Reuse natural spawn state
+         if ((this.spawnFriendlies || this.spawnEnemies) && this.level.paperConfig().entities.spawning.perPlayerMobSpawns) { // don't count mobs when animals and monsters are disabled
+             // re-set mob counts
+             for (ServerPlayer player : this.level.players) {
++                // Pulse start - Recount mobs for new arrivals
++                player.pulse$countedLevel = this.level;
++                player.pulse$countedChunk = player.chunkPosition();
++                // Pulse end - Recount mobs for new arrivals
+                 // Paper start - per player mob spawning backoff
+                 for (int ii = 0; ii < ServerPlayer.MOBCATEGORY_TOTAL_ENUMS; ii++) {
+                     player.mobCounts[ii] = 0;
+@@ -670,9 +694,9 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+                 }
+                 // Paper end - per player mob spawning backoff
+             }
+-            spawnState = NaturalSpawner.createState(naturalSpawnChunkCount, this.level.getAllEntities(), this::getFullChunk, null, true);
++            spawnState = NaturalSpawner.createState(naturalSpawnChunkCount, this.pulse$mobsToCount(), this::getFullChunk, null, true);
+         } else {
+-            spawnState = NaturalSpawner.createState(naturalSpawnChunkCount, this.level.getAllEntities(), this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false);
++            spawnState = NaturalSpawner.createState(naturalSpawnChunkCount, this.pulse$mobsToCount(), this::getFullChunk, !this.level.paperConfig().entities.spawning.perPlayerMobSpawns ? new LocalMobCapCalculator(this.chunkMap) : null, false);
+         }
+         // Paper end - Optional per player mob spawns
+         this.lastSpawnState = spawnState;
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index c8fb5dba1c0e2ec881418c9e9eade60bdfb480c9..b826841085b28fc42bb361d6d0d942af51de7b47 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -414,6 +414,14 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     public final int[] mobCounts = new int[MOBCATEGORY_TOTAL_ENUMS];
+     // Paper end - Optional per player mob spawns
+     public final int[] mobBackoffCounts = new int[MOBCATEGORY_TOTAL_ENUMS]; // Paper - per player mob count backoff
++    // Pulse start - Recount mobs for new arrivals: where mobCounts was made
++    @Nullable ServerLevel pulse$countedLevel;
++    ChunkPos pulse$countedChunk = ChunkPos.ZERO;
++
++    boolean pulse$hasMobCounts() {
++        return this.pulse$countedLevel == this.level() && this.pulse$countedChunk.getChessboardDistance(this.chunkPosition()) <= 4;
++    }
++    // Pulse end - Recount mobs for new arrivals
+     // CraftBukkit start
+     public @Nullable String lastKnownName; // Better rename detection
+     public String displayName;
