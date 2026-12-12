@@ -27,7 +27,8 @@ alive() { tasklist //FI "PID eq $SPID" | grep -q java; }
 for i in $(seq 1 180); do grep -q 'Done (' run/server-out.log 2>/dev/null && break; alive || break; sleep 1; done
 if ! grep -q 'Done (' run/server-out.log; then echo "SERVER FAILED TO START:"; grep -m3 -E "ERROR|Exception" run/server-out.log; exit 1; fi
 sleep 3
-[ -n "$SETUP" ] && python rcon.py "$SETUP" && sleep 10
+# SETUP: one or more commands separated by ";"
+if [ -n "$SETUP" ]; then while IFS= read -r c; do python rcon.py "$c"; done <<< "${SETUP//;/$'\n'}"; sleep 10; fi
 python rcon.py "bench label $LABEL-warmup" > /dev/null
 # Bots pinned to logical CPUs 8-15 (Zen5c cores) so they don't steal from the server.
 : > run/bots-out.log
@@ -49,7 +50,7 @@ while ! grep -q "^\[bots\] online=$BOTS " run/bots-out.log; do
 done
 sleep "$SETTLE"
 python rcon.py "bench label $LABEL" > /dev/null
-"/c/Program Files/Java/jdk-25.0.2/bin/jcmd" $(cat run/server.pid | tr -cd '0-9') JFR.start name=b settings=profile duration=${MEASURE}s filename="$(cygpath -w "$PWD/run/prof/$LABEL.jfr")" > /dev/null
+"/c/Program Files/Java/jdk-25.0.2/bin/jcmd" $(cat run/server.pid | tr -cd '0-9') JFR.start name=b settings=profile duration=${JFR_SECS:-$MEASURE}s filename="$(cygpath -w "$PWD/run/prof/$LABEL.jfr")" > /dev/null
 sleep $MEASURE
 python rcon.py "bench label $LABEL-cooldown" > /dev/null  # closes the last 30s sample while bots are still online
 wait $BOTPID

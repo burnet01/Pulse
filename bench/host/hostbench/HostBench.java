@@ -69,6 +69,11 @@ public final class HostBench extends JavaPlugin {
     private void run(String label, int count, int seconds) throws Exception {
         Path log = DIR.resolve(label + "-bots.log");
         int joinTimeout = count / 50 + 150;
+        // Quits are spread over several ticks. Fresh player files put the crowd back at spawn for every run.
+        for (int i = 0; i < 60 && !Bukkit.getOnlinePlayers().isEmpty(); i++) Thread.sleep(1000);
+        Thread.sleep(3000);
+        for (String w : new String[]{"world", "world_nether", "world_the_end"}) if (Files.isDirectory(Path.of(w, "playerdata")))
+            try (var files = Files.list(Path.of(w, "playerdata"))) { for (Path f : files.toList()) Files.deleteIfExists(f); }
         command("bench platform"); Thread.sleep(10_000);
         command("bench label " + label + "-warmup");
         List<String> cmd = new ArrayList<>();
@@ -91,6 +96,13 @@ public final class HostBench extends JavaPlugin {
             (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576, Runtime.getRuntime().totalMemory() / 1048576));
         command("bench label " + label + "-cooldown");
         bots.waitFor();
+        long left = System.currentTimeMillis(), worst = 0; // the mass quit: how long until everyone is gone, and the longest tick
+        while (!Bukkit.getOnlinePlayers().isEmpty() && System.currentTimeMillis() - left < 60_000) {
+            for (long tick : Bukkit.getServer().getTickTimes()) worst = Math.max(worst, tick);
+            Thread.sleep(50);
+        }
+        for (long tick : Bukkit.getServer().getTickTimes()) worst = Math.max(worst, tick);
+        say(String.format(Locale.ROOT, "%s: all %d quit within %.1f s, longest tick %d ms", label, count, (System.currentTimeMillis() - left) / 1000.0, worst / 1_000_000));
         String last = "";
         for (String l : Files.readAllLines(log)) { if (l.contains("online=" + count + " ")) last = l; if (l.contains("[verify]") || l.contains("done.")) say(l); }
         say(last);

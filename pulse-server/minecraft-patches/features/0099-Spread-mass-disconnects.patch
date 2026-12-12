@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 23:25:50 -0600
+Subject: [PATCH] Spread mass disconnects
+
+
+diff --git a/net/minecraft/server/network/ServerConnectionListener.java b/net/minecraft/server/network/ServerConnectionListener.java
+index 33e1cdb00d648c992af03a976899253141314b27..71f720ca87d652025365a84730452bbd2f00e904 100644
+--- a/net/minecraft/server/network/ServerConnectionListener.java
++++ b/net/minecraft/server/network/ServerConnectionListener.java
+@@ -211,8 +211,23 @@ public class ServerConnectionListener {
+         }
+     }
+ 
++    // Pulse start - Spread mass disconnects
++    private int pulse$waitingQuits; // closed connections left over by the last tick
++    private int pulse$quitFloor; // quits per tick needed to finish the current wave within 400 ticks
++    // Pulse end - Spread mass disconnects
++
+     public void tick() {
+         synchronized (this.connections) {
++            // Pulse start - Spread mass disconnects
++            // A quit saves the player and removes them from everyone else. When a proxy or network drops a thousand
++            // players, doing all of that in one tick stops the server for seconds. Their connection is closed already,
++            // so they only stay visible a little longer. New logins of the same player wait for the quit, as before.
++            final long pulse$quitBudget = dev.pulsemc.pulse.ConfigManager.quitBudgetMillis * 1_000_000L;
++            long pulse$quitTime = 0L;
++            int pulse$quits = 0;
++            this.pulse$quitFloor = this.pulse$waitingQuits == 0 ? 1 : Math.max(this.pulse$quitFloor, (this.pulse$waitingQuits + 399) / 400);
++            this.pulse$waitingQuits = 0;
++            // Pulse end - Spread mass disconnects
+             // Spigot start
+             this.addPending(); // Paper - prevent blocking on adding a new connection while the server is ticking
+             // This prevents players from 'gaming' the server, and strategically relogging to increase their position in the tick order
+@@ -240,8 +255,22 @@ public class ServerConnectionListener {
+                         }
+                     } else {
+                         if (connection.preparing) continue; // Spigot - Fix a race condition where a NetworkManager could be unregistered just before connection
++                        // Pulse start - Spread mass disconnects
++                        final boolean pulse$quit = pulse$quitBudget > 0L && connection.getPacketListener() instanceof ServerGamePacketListenerImpl;
++                        if (pulse$quit && pulse$quitTime >= pulse$quitBudget && pulse$quits >= this.pulse$quitFloor) {
++                            ++this.pulse$waitingQuits;
++                            continue;
++                        }
++                        final long pulse$quitStart = pulse$quit ? System.nanoTime() : 0L;
++                        // Pulse end - Spread mass disconnects
+                         iterator.remove();
+                         connection.handleDisconnection();
++                        // Pulse start - Spread mass disconnects
++                        if (pulse$quit) {
++                            pulse$quitTime += System.nanoTime() - pulse$quitStart;
++                            ++pulse$quits;
++                        }
++                        // Pulse end - Spread mass disconnects
+                     }
+                 }
+             }

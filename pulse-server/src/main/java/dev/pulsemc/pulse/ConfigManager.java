@@ -127,6 +127,9 @@ public class ConfigManager {
     public static boolean skipUnusedNearbyList = true;
     public static boolean sharePlayerTickets = true;
     public static boolean skipIdleChunkLoaders = true;
+    public static int quitBudgetMillis = 10;
+    public static int joinBudgetMillis = 10;
+    public static boolean batchUserCacheSaves = true;
     public static boolean parallelListCheck = true;
     public static boolean trackerSlotScan = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
@@ -515,6 +518,17 @@ public class ConfigManager {
                     .get();
             parallelListCheck = new Setting<>(config, "performance.tracker.parallel-list-check", true)
                     .validateType(Boolean.class)
+                    .get();
+            joinBudgetMillis = new Setting<>(config, "performance.players.join-budget-ms", 10)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Join budget must be >= 0! Provided: %s")
+                    .get();
+            batchUserCacheSaves = new Setting<>(config, "performance.players.batch-user-cache-saves", true)
+                    .validateType(Boolean.class)
+                    .get();
+            quitBudgetMillis = new Setting<>(config, "performance.players.quit-budget-ms", 10)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Quit budget must be >= 0! Provided: %s")
                     .get();
             skipIdleChunkLoaders = new Setting<>(config, "performance.chunk-loading.skip-idle-players", true)
                     .validateType(Boolean.class)
@@ -916,6 +930,14 @@ public class ConfigManager {
                 # Write player data files (.dat) on a background thread. The data is still captured on the main
                 # thread; quick rejoins read the not-yet-written copy, and shutdown waits for all writes.
                 async-data-saves: true
+                # Time per tick for saving and removing players who disconnected. When very many leave at once (a proxy
+                # going down), the rest follow in the next ticks, within about 20 seconds. 0 = all in the same tick.
+                quit-budget-ms: 10
+                # Time per tick for letting new players into the world. When very many join at once, the rest wait on
+                # their loading screen for at most about 15 seconds. 0 = no limit.
+                join-budget-ms: 10
+                # Write usercache.json at most every 5 seconds, on a background thread, instead of on every join.
+                batch-user-cache-saves: true
                 # Send player footstep sounds to nearby players. Each step goes to every player within 16 blocks;
                 # in big crowds this is ~6% of tick time at 300 players. false = no footsteps (vibrations still work).
                 footstep-sounds: true
