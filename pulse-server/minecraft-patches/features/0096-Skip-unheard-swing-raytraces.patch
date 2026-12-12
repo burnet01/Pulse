@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:54:06 -0600
+Subject: [PATCH] Skip unheard swing raytraces
+
+
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index cd1979453d99d5909291414c53c506c5e7f60b40..c7034197d4b863e8b8e9fd26c3e767f6670d2ec3 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -2806,6 +2806,11 @@ public class ServerGamePacketListenerImpl
+         if (this.player.isImmobile()) return; // CraftBukkit
+         this.player.resetLastActionTime();
+         // CraftBukkit start - Raytrace to look for 'rogue armswings'
++        // Pulse start - Skip unheard swing raytraces
++        // The raytrace collects every entity in reach, which in a crowd is expensive, and only feeds PlayerInteractEvent.
++        // Riders keep it: Purpur handles clicks on ridden mobs in there.
++        if (this.player.isPassenger() || org.bukkit.event.player.PlayerInteractEvent.getHandlerList().getRegisteredListeners().length != 0) {
++        // Pulse end - Skip unheard swing raytraces
+         float f1 = this.player.getXRot();
+         float f2 = this.player.getYRot();
+         double d0 = this.player.getX();
+@@ -2830,6 +2835,7 @@ public class ServerGamePacketListenerImpl
+                 CraftEventFactory.callPlayerInteractEvent(this.player, Action.LEFT_CLICK_AIR, this.player.getInventory().getSelectedItem(), InteractionHand.MAIN_HAND);
+             }
+         } // Paper end - Call interact event
++        } // Pulse - Skip unheard swing raytraces
+ 
+         // Arm swing animation
+         io.papermc.paper.event.player.PlayerArmSwingEvent event = new io.papermc.paper.event.player.PlayerArmSwingEvent(this.getCraftPlayer(), org.bukkit.craftbukkit.CraftEquipmentSlot.getHand(packet.getHand())); // Paper - Add PlayerArmSwingEvent

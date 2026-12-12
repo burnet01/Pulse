@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:54:06 -0600
+Subject: [PATCH] Reuse unheard spawn events
+
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index c03daa32d71dae45b061126f94553f9f0731f3b0..ac509ad77774539ba8d1f0888b7823f02f1587fd 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -599,9 +599,16 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         List<MobCategory> filteredSpawningCategories;
+         if (flag && (this.spawnEnemies || this.spawnFriendlies)) { // Paper
+             // Paper start - PlayerNaturallySpawnCreaturesEvent
++            final boolean pulse$heard = com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent.getHandlerList().getRegisteredListeners().length != 0; // Pulse - Reuse unheard spawn events
+             for (ServerPlayer entityPlayer : this.level.players()) {
+                 int chunkRange = Math.min(level.spigotConfig.mobSpawnRange, entityPlayer.getBukkitEntity().getViewDistance());
+                 chunkRange = Math.min(chunkRange, 8);
++                // Pulse start - Reuse unheard spawn events
++                final com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent pulse$last = entityPlayer.playerNaturallySpawnedEvent;
++                if (!pulse$heard && pulse$last != null && !pulse$last.isCancelled() && pulse$last.getSpawnRadius() == chunkRange) {
++                    continue;
++                }
++                // Pulse end - Reuse unheard spawn events
+                 entityPlayer.playerNaturallySpawnedEvent = new com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent(entityPlayer.getBukkitEntity(), (byte) chunkRange);
+                 entityPlayer.playerNaturallySpawnedEvent.callEvent();
+             }

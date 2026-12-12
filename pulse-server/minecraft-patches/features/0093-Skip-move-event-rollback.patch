@@ -5,7 +5,7 @@ Subject: [PATCH] Skip move event rollback
 
 
 diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
-index d136a6d4289dece84a2392e74adde98a6108886a..5bb91b7a4bdab4383fdd69ebae112ab6c5114a1e 100644
+index d136a6d4289dece84a2392e74adde98a6108886a..cd1979453d99d5909291414c53c506c5e7f60b40 100644
 --- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
 +++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
 @@ -1735,6 +1735,14 @@ public class ServerGamePacketListenerImpl
@@ -40,11 +40,14 @@ index d136a6d4289dece84a2392e74adde98a6108886a..5bb91b7a4bdab4383fdd69ebae112ab6
                                          Location oldTo = to.clone();
                                          PlayerMoveEvent event = new PlayerMoveEvent(player, from, to);
                                          this.cserver.getPluginManager().callEvent(event);
-@@ -1799,6 +1808,7 @@ public class ServerGamePacketListenerImpl
+@@ -1799,8 +1808,10 @@ public class ServerGamePacketListenerImpl
                                              this.justTeleported = false;
                                              return;
                                          }
 +                                        } // Pulse - Skip move event rollback
                                      }
                                      // Paper end
++                                    if (pulse$rollback) // Pulse - Skip move event rollback: already there
                                      this.player.absSnapTo(d, d1, d2, f, f1);
+                                     boolean isAutoSpinAttack = this.player.isAutoSpinAttack();
+                                     this.clientIsFloating = verticalDelta >= -0.03125
