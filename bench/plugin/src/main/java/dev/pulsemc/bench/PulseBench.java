@@ -65,6 +65,10 @@ public final class PulseBench extends JavaPlugin implements Listener {
                 sum / count, pct(s, .5), pct(s, .95), pct(s, .99), s[s.length - 1], Math.min(20.0, count / (double) secs));
         csv.println(line);
         getLogger().info("[bench] " + line);
+        try { // share of player ticks that ran on several threads
+            double share = (double) Class.forName("dev.pulsemc.pulse.ParallelPlayers").getMethod("takeQuietShare").invoke(null);
+            if (share > 0) getLogger().info(String.format(java.util.Locale.ROOT, "[bench] %.1f%% of player ticks ran in parallel", share * 100));
+        } catch (ReflectiveOperationException ignored) {} // older Pulse build
         count = 0; windowStart = System.currentTimeMillis();
     }
 
