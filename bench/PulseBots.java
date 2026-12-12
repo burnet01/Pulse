@@ -36,6 +36,7 @@ public class PulseBots {
     static int[] playIds; // ids the bots react to in the play phase; everything else is skipped in the read buffer
     static boolean[] wanted = new boolean[512];
     static int MOVE_POS, MOVE_POS_ROT, POS_SYNC, TELEPORT, LOGIN, KEEP_ALIVE, PING, PLAYER_POS, BATCH_DONE, ADD, REMOVE, KICK, RECONF;
+    static int SET_HEALTH;
 
     static void resolvePlayIds() {
         KEEP_ALIVE = id("play", "clientbound", "keep_alive"); PING = id("play", "clientbound", "ping");
@@ -45,6 +46,7 @@ public class PulseBots {
         MOVE_POS = id("play", "clientbound", "move_entity_pos"); MOVE_POS_ROT = id("play", "clientbound", "move_entity_pos_rot");
         POS_SYNC = id("play", "clientbound", "entity_position_sync"); TELEPORT = id("play", "clientbound", "teleport_entity");
         LOGIN = id("play", "clientbound", "login");
+        SET_HEALTH = id("play", "clientbound", "set_health");
         for (int i : new int[]{KEEP_ALIVE, PING, PLAYER_POS, BATCH_DONE, ADD, REMOVE, KICK, RECONF}) wanted[i] = true;
         if (VERIFY) for (int i : new int[]{MOVE_POS, MOVE_POS_ROT, POS_SYNC, TELEPORT, LOGIN}) wanted[i] = true;
     }
@@ -107,6 +109,7 @@ public class PulseBots {
             if (et >= 0 && m.find(et)) Bot.playerTypeId = Integer.parseInt(m.group(1));
         }
         int count = Integer.parseInt(a[4]); double perSec = Double.parseDouble(a[5]); mode = a[6];
+        if ("mixed".equals(mode)) wanted[SET_HEALTH] = true;
         int seconds = a.length > 7 ? Integer.parseInt(a[7]) : Integer.MAX_VALUE;
         String prefix = a.length > 8 ? a[8] : "bot";
 
@@ -301,6 +304,12 @@ public class PulseBots {
                         send(id("play", "serverbound", "keep_alive"), new Buf().i64(p.readLong())); flush();
                     } else if (pid == PING) {
                         send(id("play", "serverbound", "pong"), new Buf().i32(p.readInt())); flush();
+                    } else if (pid == SET_HEALTH) {
+                        if (p.readFloat() <= 0) {
+                            send(id("play", "serverbound", "client_command"), new Buf().varInt(0));
+                            flush();
+                            System.out.println("[bots] requested respawn for " + name);
+                        }
                     } else if (pid == PLAYER_POS) {
                         synchronized (Bot.this) { // a step taken meanwhile would undo the correction
                         int tp = readVarInt(p);
