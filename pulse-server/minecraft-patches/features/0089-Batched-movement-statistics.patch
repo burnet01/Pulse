@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:29:51 -0600
+Subject: [PATCH] Batched movement statistics
+
+
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 0eab4f839a81f796781820a47aa0fe66bdbc005b..aef80769a9a853252301dfab6bc7165c875a66fc 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -819,8 +819,23 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     // and map writes, five times per player per tick). None of them fire Bukkit events, so count them here and add
+     // them to the statistics every second and before the player's data is saved.
+     private int pulse$playTime, pulse$sinceDeath, pulse$crouchTime, pulse$sinceRest;
++    private int pulse$walked, pulse$sprinted, pulse$crouched; // Pulse - Batched movement statistics
+ 
+     public void pulse$flushTimeStats() {
++        // Pulse start - Batched movement statistics
++        if (this.pulse$walked != 0) {
++            this.awardStat(Stats.WALK_ONE_CM, this.pulse$walked);
++            this.pulse$walked = 0;
++        }
++        if (this.pulse$sprinted != 0) {
++            this.awardStat(Stats.SPRINT_ONE_CM, this.pulse$sprinted);
++            this.pulse$sprinted = 0;
++        }
++        if (this.pulse$crouched != 0) {
++            this.awardStat(Stats.CROUCH_ONE_CM, this.pulse$crouched);
++            this.pulse$crouched = 0;
++        }
++        // Pulse end - Batched movement statistics
+         if (this.pulse$playTime != 0) {
+             this.awardStat(Stats.PLAY_TIME, this.pulse$playTime);
+             this.awardStat(Stats.TOTAL_WORLD_TIME, this.pulse$playTime);
+@@ -2122,12 +2137,15 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+                 int rounded = Math.round((float)Math.sqrt(dx * dx + dz * dz) * 100.0F);
+                 if (rounded > 0) {
+                     if (this.isSprinting()) {
++                        if (dev.pulsemc.pulse.ConfigManager.batchTimeStats) this.pulse$sprinted += rounded; else // Pulse - Batched movement statistics
+                         this.awardStat(Stats.SPRINT_ONE_CM, rounded);
+                         this.causeFoodExhaustion(this.level().spigotConfig.sprintMultiplier * (float) rounded * 0.01F, org.bukkit.event.entity.EntityExhaustionEvent.ExhaustionReason.SPRINT); // CraftBukkit - EntityExhaustionEvent // Spigot
+                     } else if (this.isCrouching()) {
++                        if (dev.pulsemc.pulse.ConfigManager.batchTimeStats) this.pulse$crouched += rounded; else // Pulse - Batched movement statistics
+                         this.awardStat(Stats.CROUCH_ONE_CM, rounded);
+                         this.causeFoodExhaustion(this.level().spigotConfig.otherMultiplier * (float) rounded * 0.01F, org.bukkit.event.entity.EntityExhaustionEvent.ExhaustionReason.CROUCH); // CraftBukkit - EntityExhaustionEvent // Spigot
+                     } else {
++                        if (dev.pulsemc.pulse.ConfigManager.batchTimeStats) this.pulse$walked += rounded; else // Pulse - Batched movement statistics
+                         this.awardStat(Stats.WALK_ONE_CM, rounded);
+                         this.causeFoodExhaustion(this.level().spigotConfig.otherMultiplier * (float) rounded * 0.01F, org.bukkit.event.entity.EntityExhaustionEvent.ExhaustionReason.WALK); // CraftBukkit - EntityExhaustionEvent // Spigot
+                     }
+@@ -2181,6 +2199,11 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         // Pulse start - Batched time statistics
+         if (stat == Stats.CUSTOM.get(Stats.TIME_SINCE_DEATH)) this.pulse$sinceDeath = 0;
+         else if (stat == Stats.CUSTOM.get(Stats.TIME_SINCE_REST)) this.pulse$sinceRest = 0;
++        // Pulse start - Batched movement statistics
++        else if (stat == Stats.CUSTOM.get(Stats.WALK_ONE_CM)) this.pulse$walked = 0;
++        else if (stat == Stats.CUSTOM.get(Stats.SPRINT_ONE_CM)) this.pulse$sprinted = 0;
++        else if (stat == Stats.CUSTOM.get(Stats.CROUCH_ONE_CM)) this.pulse$crouched = 0;
++        // Pulse end - Batched movement statistics
+         // Pulse end - Batched time statistics
+         this.stats.setValue(this, stat, 0);
+         this.level().getCraftServer().getScoreboardManager().forAllObjectives(stat, this, ScoreAccess::reset); // CraftBukkit - Get our scores instead

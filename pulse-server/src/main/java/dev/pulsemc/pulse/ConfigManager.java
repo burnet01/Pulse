@@ -81,6 +81,7 @@ public class ConfigManager {
     public static boolean skipZeroMovement = true;
     public static int pickupInterval = 2;
     public static boolean playerTouchIndex = true;
+    public static boolean skipPlayerPushes = true;
     public static boolean playerFootsteps = true;
     public static boolean leafDecay = true;
     public static boolean sleepIdleBlockEntities = true;
@@ -442,6 +443,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Pickup interval must be >= 1! Provided: %s")
                     .get();
             playerTouchIndex = new Setting<>(config, "performance.players.index-touch-candidates", true)
+                    .validateType(Boolean.class)
+                    .get();
+            skipPlayerPushes = new Setting<>(config, "performance.players.skip-player-pushes", true)
                     .validateType(Boolean.class)
                     .get();
             skipZeroMovement = new Setting<>(config, "performance.entities.skip-zero-movement", true).validateType(Boolean.class).get();
@@ -888,6 +892,9 @@ public class ConfigManager {
                 # Players look for items/xp/arrows to pick up every this many ticks (staggered) instead of every
                 # tick. 1 = vanilla.
                 pickup-interval: 2
+                # Don't compute players pushing each other on the server. Clients do their own pushing and the server's
+                # result is never sent. Players still push mobs, and max-entity-cramming still counts players.
+                skip-player-pushes: true
                 # Omit ordinary server players from pickup scans because their touch handler is empty.
                 index-touch-candidates: true
                 # Write player data files (.dat) on a background thread. The data is still captured on the main
