@@ -38,6 +38,21 @@ Both at 20 TPS with no kicks. The p90 block visitor matched the original sequenc
 positions, step indices and early exits in 50,000 randomized comparisons. These runs
 do not demonstrate an MSPT gain for patches 0108-0110.
 
+p88-repeat60 averaged 2.00 (2.050 / 1.956), 20 TPS, 0 wrong or untracked after one respawn.
+The p91 local tests alternated four settings every 25 ticks in mirrored groups, then
+reversed the order on the second run. All 3,540 pairs correct both runs, 20 TPS.
+Each cell is the mean of 300 ticks per run. The timers are in bench/run/p91-ab*-timings.txt.
+
+| 0108-0110 | 0111 inline scan | First | Reverse |
+|---|---|---|---|
+| off | off | 1.971 | 1.930 |
+| off | on | 1.823 | 1.979 |
+| on | off | 1.698 | 1.973 |
+| on | on | 1.774 | 1.964 |
+
+No repeatable gain for 0111. Default off from p92. The temporary benchmark plugin was
+restored after the tests. The ordinary plugin does not alternate settings.
+
 ## Previous handoff (1000-player campaign, 2026-12-11)
 
 The previous goal was **1000 players at 20 TPS, at about 10 to 15 MSPT**.
