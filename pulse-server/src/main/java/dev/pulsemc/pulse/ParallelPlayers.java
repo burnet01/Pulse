@@ -46,6 +46,7 @@ public final class ParallelPlayers {
     private static List<Runnable> mainDeferred;
     private static ExecutorService pool;
     private static int poolSize;
+    private static TickBatch tickBatch;
 
     private ParallelPlayers() {}
 
@@ -94,6 +95,7 @@ public final class ParallelPlayers {
             }
             pool = Executors.newFixedThreadPool(capacity - 1, task -> new Worker(task, "Pulse Player Worker #" + WORKER_ID.incrementAndGet()));
             poolSize = capacity;
+            tickBatch = new TickBatch(capacity - 1);
         }
 
         final ServerPlayer[] players = online.toArray(new ServerPlayer[0]);
@@ -103,44 +105,45 @@ public final class ParallelPlayers {
         final int slices = Math.ceilDiv(players.length, batch);
         @SuppressWarnings("unchecked")
         final List<Runnable>[] deferred = new List[slices];
-        final AtomicInteger next = new AtomicInteger();
-        final Runnable work = () -> {
-            int slice;
-            while ((slice = next.getAndIncrement()) < slices) {
-                final List<Runnable> queue = deferred[slice] = new ArrayList<>();
-                if (Thread.currentThread() instanceof Worker worker) {
-                    worker.deferred = queue;
-                } else {
-                    mainDeferred = queue;
-                }
-                int quiet = 0;
-                for (int i = slice * batch, to = Math.min(players.length, i + batch); i < to; ++i) {
-                    final ServerPlayer player = players[i];
-                    try {
-                        if (player.connection != null && player.connection.player == player && player.connection.pulse$tickQuietly()) {
-                            ++quiet;
-                        }
-                    } catch (final Throwable failure) {
-                        if (!broken) {
-                            broken = true;
-                            MinecraftServer.LOGGER.error("Ticking {} in parallel failed. Parallel player ticks are now off until the server restarts."
-                                + " Please report this to Pulse.", player.getScoreboardName(), failure);
-                        }
+        final java.util.function.IntConsumer runSlice = slice -> {
+            final List<Runnable> queue = deferred[slice] = new ArrayList<>();
+            if (Thread.currentThread() instanceof Worker worker) {
+                worker.deferred = queue;
+            } else {
+                mainDeferred = queue;
+            }
+            int quiet = 0;
+            for (int i = slice * batch, to = Math.min(players.length, i + batch); i < to; ++i) {
+                final ServerPlayer player = players[i];
+                try {
+                    if (player.connection != null && player.connection.player == player && player.connection.pulse$tickQuietly()) {
+                        ++quiet;
+                    }
+                } catch (final Throwable failure) {
+                    if (!broken) {
+                        broken = true;
+                        MinecraftServer.LOGGER.error("Ticking {} in parallel failed. Parallel player ticks are now off until the server restarts."
+                            + " Please report this to Pulse.", player.getScoreboardName(), failure);
                     }
                 }
-                QUIET.add(quiet);
             }
+            QUIET.add(quiet);
         };
 
-        final List<Future<?>> futures = new ArrayList<>(threads - 1);
         phase = true;
         try {
-            for (int i = 1; i < threads; ++i) {
-                futures.add(pool.submit(work));
-            }
-            work.run();
-            for (final Future<?> future : futures) {
-                future.get();
+            if (ConfigManager.joinTickSlices) {
+                tickBatch.run(pool, threads - 1, slices, runSlice);
+            } else {
+                final AtomicInteger next = new AtomicInteger();
+                final Runnable work = () -> {
+                    int slice;
+                    while ((slice = next.getAndIncrement()) < slices) runSlice.accept(slice);
+                };
+                final List<Future<?>> futures = new ArrayList<>(threads - 1);
+                for (int i = 1; i < threads; ++i) futures.add(pool.submit(work));
+                work.run();
+                for (final Future<?> future : futures) future.get();
             }
         } catch (final Exception failure) {
             throw new IllegalStateException("Ticking players in parallel failed", failure);

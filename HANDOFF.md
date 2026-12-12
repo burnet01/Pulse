@@ -53,6 +53,28 @@ Each cell is the mean of 300 ticks per run. The timers are in bench/run/p91-ab*-
 No repeatable gain for 0111. Default off from p92. The temporary benchmark plugin was
 restored after the tests. The ordinary plugin does not alternate settings.
 
+### p92 mixed60 (60 seconds, AC, simulation distance 6)
+
+Patch 0112 reuses the loaded chunk for idle contacts. ParallelPlayers now accepts
+32+ players with adaptive batches under the existing opt-in parallel-ticks setting.
+The temporary plugin alternated serial / parallel / parallel / serial every 30 ticks
+for ten cycles. It was restored afterward. See p92-ab60-timings.txt under bench/run.
+
+| Mode | Ticks | Mean | Median | p95 | Max |
+|---|---|---|---|---|---|
+| Serial | 600 | 2.759 | 2.188 | 3.945 | 94.154 |
+| Parallel | 600 | 2.397 | 2.115 | 3.827 | 16.909 |
+
+90-91% of player bodies qualified while enabled. Six of ten cycles favored parallel.
+One slow serial group dominates the difference. Keep parallel ticks opt-in. 20 TPS,
+no kicks, 0 wrong out of 3,538 tracked pairs. bot17 and bot19 did not track each other
+at 52.77 blocks. Cause unverified.
+
+Across p87 through p91 (7 runs, 1,178 Server thread execution samples inside
+MinecraftServer.tickServer), mutually exclusive groups were player bodies 25.9%,
+tracker 19.9%, other entities 14.3%, chunk ticks 12.1%, minecarts 9.1%, other
+connections 4.9%, items 3.8%. These percentages exclude between-tick processing.
+
 ## Previous handoff (1000-player campaign, 2026-12-11)
 
 The previous goal was **1000 players at 20 TPS, at about 10 to 15 MSPT**.

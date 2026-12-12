@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 02:40:58 -0600
+Subject: [PATCH] Join completed tick slices
+
+p92 recorded 155 ms of tracker Future.get parks in 60 seconds. Bound outstanding helpers and wait for every claimed range, allowing unused workers to start late. Toggle performance.join-tick-slices.
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 48d225e614af9314fd7caf0c8d39e1afe25288e5..575997f0ec0cf7bccf8c25572b7c0f276b958ca3 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1471,6 +1471,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     // main thread, so events, visibility API checks and packets stay single-threaded.
+     private static java.util.concurrent.ExecutorService pulseTrackerPool;
+     private static int pulseTrackerPoolSize;
++    private static dev.pulsemc.pulse.TickBatch pulse$trackerBatch; // Pulse - Join completed tick slices
+ 
+     // Pulse start - Inline small tracker scans
+     private void pulse$scanRange(final Entity[] entities, final int from, final int to) {
+@@ -1516,8 +1517,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 return thread;
+             });
+             pulseTrackerPoolSize = threads;
++            pulse$trackerBatch = new dev.pulsemc.pulse.TickBatch(threads - 1); // Pulse - Join completed tick slices
+         }
+         final int slices = threads * 4;
++        // Pulse start - Join completed tick slices
++        if (dev.pulsemc.pulse.ConfigManager.joinTickSlices) {
++            pulse$trackerBatch.run(pulseTrackerPool, threads - 1, slices, slice -> {
++                final int from = (int) ((long) slice * len / slices);
++                final int to = (int) ((long) (slice + 1) * len / slices);
++                this.pulse$scanRange(entities, from, to);
++            });
++            return true;
++        }
++        // Pulse end - Join completed tick slices
+         final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger();
+         final Runnable work = () -> {
+             int slice;

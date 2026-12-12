@@ -140,6 +140,7 @@ public class ConfigManager {
     public static boolean trackerSlotScan = true;
     public static boolean mediumGroupSlotScan = true;
     public static boolean inlineSmallTrackerScans = false;
+    public static boolean joinTickSlices = true;
     public static boolean boundViewerGroups = true;
     public static boolean reusePairingAttributes = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
@@ -541,6 +542,9 @@ public class ConfigManager {
             boundViewerGroups = new Setting<>(config, "performance.tracker.bound-viewer-groups", true)
                     .validateType(Boolean.class)
                     .get();
+            joinTickSlices = new Setting<>(config, "performance.join-tick-slices", true)
+                    .validateType(Boolean.class)
+                    .get();
             inlineSmallTrackerScans = new Setting<>(config, "performance.tracker.inline-small-scans", false)
                     .validateType(Boolean.class)
                     .get();
@@ -860,6 +864,8 @@ public class ConfigManager {
             # Server-thread performance. Behaviour-changing options are ON by default;
             # set enabled: false on any of them for vanilla behaviour.
             performance:
+              # Wait for all tracker and parallel player work to finish, allowing unused helpers to wake later.
+              join-tick-slices: true
             
               # Dynamic activation of brain (Pufferfish-style).
               # Mobs far from every player run goal/brain AI every N ticks instead of every tick
