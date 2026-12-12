@@ -137,6 +137,7 @@ public class ConfigManager {
     public static boolean trackerSlotScan = true;
     public static boolean mediumGroupSlotScan = true;
     public static boolean boundViewerGroups = true;
+    public static boolean reusePairingAttributes = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
@@ -519,6 +520,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
                     .get();
             skipUnusedNearbyList = new Setting<>(config, "performance.tracker.skip-unused-nearby-list", true)
+                    .validateType(Boolean.class)
+                    .get();
+            reusePairingAttributes = new Setting<>(config, "performance.tracker.reuse-pairing-attributes", true)
                     .validateType(Boolean.class)
                     .get();
             boundViewerGroups = new Setting<>(config, "performance.tracker.bound-viewer-groups", true)
@@ -1045,6 +1049,8 @@ public class ConfigManager {
                 medium-group-slot-scan: true
                 # Use group bounds to skip individual distance checks when every viewer is in or out of range.
                 bound-viewer-groups: true
+                # Reuse the list of attributes sent to new viewers while reading fresh values for each packet.
+                reuse-pairing-attributes: true
                 # Use the smaller viewer list for entities whose tracking range fits inside it.
                 narrow-nearby-viewers: false
                 # When players move between chunks nearby (but the entity itself barely moved), re-check who can see
