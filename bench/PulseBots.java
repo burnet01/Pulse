@@ -47,7 +47,7 @@ public class PulseBots {
     }
 
     /** Compares where every bot believes the other bots are with where those bots really are. Run after all stopped moving. */
-    static void verify() {
+    static long verify(boolean print) {
         long pairs = 0, bad = 0, missing = 0; double worst = 0; int shown = 0;
         for (Bot viewer : bots) {
             if (viewer.closed) continue;
@@ -58,10 +58,11 @@ public class PulseBots {
                 double[] p = e.getValue();
                 double d = Math.sqrt((p[0] - target.x) * (p[0] - target.x) + (p[2] - target.z) * (p[2] - target.z));
                 pairs++; worst = Math.max(worst, d);
-                if (d > 0.1) { bad++; if (shown++ < 5) System.out.printf("[verify] %s sees %s off by %.3f%n", viewer.name, target.name, d); }
+                if (d > 0.1) { bad++; if (print && shown++ < 5) System.out.printf("[verify] %s sees %s off by %.3f%n", viewer.name, target.name, d); }
             }
         }
-        System.out.printf("[verify] pairs=%d wrong=%d untracked=%d worst=%.4f%n", pairs, bad, missing, worst);
+        if (print) System.out.printf("[verify] pairs=%d wrong=%d untracked=%d worst=%.4f%n", pairs, bad, missing, worst);
+        return bad;
     }
 
     static int id(String phase, String dir, String name) {
@@ -139,7 +140,18 @@ public class PulseBots {
         }
         long end = System.currentTimeMillis() + seconds * 1000L;
         while (System.currentTimeMillis() < end) Thread.sleep(1000);
-        if (VERIFY) { workloadStarted.set(false); Thread.sleep(4000); verify(); }
+        if (VERIFY) { 
+            // Lag shows up as errors that go away once the backlog drains, a desync as errors that stay.
+            workloadStarted.set(false);
+            long stopped = System.nanoTime(), bad = -1;
+            for (int i = 0; i < 80; i++) {
+                Thread.sleep(250);
+                if ((bad = verify(false)) == 0) break;
+                if (i % 8 == 7) System.out.printf("[verify] %.1fs after stop: %d wrong%n", (System.nanoTime() - stopped) / 1e9, bad);
+            }
+            System.out.printf("[verify] clients %s %.2fs after stop%n", bad == 0 ? "caught up" : "STILL WRONG", (System.nanoTime() - stopped) / 1e9);
+            verify(true);
+        }
         for (Bot b : bots) b.close(null);
         System.out.println("[bots] done. kick reasons: " + kickReasons);
         System.exit(0);
