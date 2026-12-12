@@ -25,8 +25,8 @@ import net.minecraft.server.level.ServerPlayer;
  */
 public final class ParallelPlayers {
 
-    private static final int MIN_PLAYERS = 64;
-    private static final int SLICE = 16;
+    private static final int MIN_PLAYERS = 32;
+    private static final int PLAYERS_PER_WORKER = 16;
 
     private static final class Worker extends Thread {
         private List<Runnable> deferred;
@@ -81,22 +81,26 @@ public final class ParallelPlayers {
         if (!ConfigManager.parallelPlayerTicks || broken || online.size() < MIN_PLAYERS || ConfigManager.advancementsEnabled) {
             return;
         }
-        final int threads = ConfigManager.parallelPlayerThreads > 0 ? ConfigManager.parallelPlayerThreads
+        final int capacity = ConfigManager.parallelPlayerThreads > 0 ? ConfigManager.parallelPlayerThreads
             : Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 8); // more than 8 gain nothing with 1000 players
+        // Keep the pool across joins and quits. Only wake workers with enough players to amortize a handoff.
+        final int threads = Math.min(capacity, Math.ceilDiv(online.size(), PLAYERS_PER_WORKER));
         if (threads < 2) {
             return;
         }
-        if (pool == null || poolSize != threads) {
+        if (pool == null || poolSize != capacity) {
             if (pool != null) {
                 pool.shutdown();
             }
-            pool = Executors.newFixedThreadPool(threads - 1, task -> new Worker(task, "Pulse Player Worker #" + WORKER_ID.incrementAndGet()));
-            poolSize = threads;
+            pool = Executors.newFixedThreadPool(capacity - 1, task -> new Worker(task, "Pulse Player Worker #" + WORKER_ID.incrementAndGet()));
+            poolSize = capacity;
         }
 
         final ServerPlayer[] players = online.toArray(new ServerPlayer[0]);
         total += players.length;
-        final int slices = (players.length + SLICE - 1) / SLICE;
+        // Leave several claims per participant so one batch of busy players cannot stall the whole phase.
+        final int batch = Math.clamp(Math.ceilDiv(players.length, threads * 4), 4, 16);
+        final int slices = Math.ceilDiv(players.length, batch);
         @SuppressWarnings("unchecked")
         final List<Runnable>[] deferred = new List[slices];
         final AtomicInteger next = new AtomicInteger();
@@ -110,7 +114,7 @@ public final class ParallelPlayers {
                     mainDeferred = queue;
                 }
                 int quiet = 0;
-                for (int i = slice * SLICE, to = Math.min(players.length, i + SLICE); i < to; ++i) {
+                for (int i = slice * batch, to = Math.min(players.length, i + batch); i < to; ++i) {
                     final ServerPlayer player = players[i];
                     try {
                         if (player.connection != null && player.connection.player == player && player.connection.pulse$tickQuietly()) {

@@ -139,7 +139,7 @@ public class ConfigManager {
     public static boolean parallelListCheck = true;
     public static boolean trackerSlotScan = true;
     public static boolean mediumGroupSlotScan = true;
-    public static boolean inlineSmallTrackerScans = true;
+    public static boolean inlineSmallTrackerScans = false;
     public static boolean boundViewerGroups = true;
     public static boolean reusePairingAttributes = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
@@ -541,7 +541,7 @@ public class ConfigManager {
             boundViewerGroups = new Setting<>(config, "performance.tracker.bound-viewer-groups", true)
                     .validateType(Boolean.class)
                     .get();
-            inlineSmallTrackerScans = new Setting<>(config, "performance.tracker.inline-small-scans", true)
+            inlineSmallTrackerScans = new Setting<>(config, "performance.tracker.inline-small-scans", false)
                     .validateType(Boolean.class)
                     .get();
             mediumGroupSlotScan = new Setting<>(config, "performance.tracker.medium-group-slot-scan", true)
@@ -982,11 +982,12 @@ public class ConfigManager {
                 quit-budget-ms: 10
                 # Parallel player ticks (opt-in, experimental): tick players of the same world on several threads. Only
                 # players who just stand or walk are ticked there. Damage, effects, pickups, containers and everything
-                # else that reaches beyond the player stays on the main thread, and so do all plugin events. Needs 64+
+                # else that reaches beyond the player stays on the main thread, and so do all plugin events. Needs 32+
                 # players online and advancements off.
                 parallel-ticks:
                   enabled: false
-                  # Including the main thread. 0 = half of the CPU threads, at most 8.
+                  # Upper limit including the main thread. 0 = half of the CPU threads, at most 8.
+                  # Active workers and batch size scale with the online population.
                   threads: 0
                 # Time per tick for letting new players into the world. When very many join at once, the rest wait on
                 # their loading screen for at most about 15 seconds. 0 = no limit.
@@ -1070,7 +1071,7 @@ public class ConfigManager {
                 # Also use slot-scan for groups of 32 to 63 nearby viewers.
                 medium-group-slot-scan: true
                 # Avoid worker scheduling for small slot scans (up to 32,768 potential entity/viewer pairs).
-                inline-small-scans: true
+                inline-small-scans: false
                 # Use group bounds to skip individual distance checks when every viewer is in or out of range.
                 bound-viewer-groups: true
                 # Reuse the list of attributes sent to new viewers while reading fresh values for each packet.

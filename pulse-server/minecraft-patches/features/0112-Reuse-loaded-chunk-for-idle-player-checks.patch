@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 02:32:21 -0600
+Subject: [PATCH] Reuse loaded chunk for idle player checks
+
+Idle checks took 2% of p88 main thread samples. Read the hitbox and support from one loaded chunk, preserving the original lookup across boundaries and during tree capture. Toggle performance.players.local-idle-contacts.
+
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 4a32085263845d5929b809e6f1a64dc146130c9e..3f68041e366c58a7c64fd5ef14a4b623e7eeeebe 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -4085,17 +4085,31 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+         final int minX = Mth.floor(box.minX), maxX = Mth.floor(box.maxX - 1.0E-7);
+         final int minY = Mth.floor(box.minY), maxY = Mth.floor(box.maxY - 1.0E-7);
+         final int minZ = Mth.floor(box.minZ), maxZ = Mth.floor(box.maxZ - 1.0E-7);
+-        final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
++        // Pulse start - Reuse loaded chunk for idle player checks
++        final int chunkX = minX >> 4, chunkZ = minZ >> 4;
++        final boolean local = dev.pulsemc.pulse.ConfigManager.localIdleContacts && !level.captureTreeGeneration
++            && chunkX == (maxX >> 4) && chunkZ == (maxZ >> 4)
++            && !level.isOutsideBuildHeight(minY) && !level.isOutsideBuildHeight(maxY);
++        final var loaded = local ? level.getChunkIfLoadedImmediately(chunkX, chunkZ) : null;
++        final var chunk = loaded instanceof net.minecraft.world.level.chunk.LevelChunk full ? full : null;
++        final BlockPos.MutableBlockPos pos = chunk == null ? new BlockPos.MutableBlockPos() : null;
+         for (int x = minX; x <= maxX; ++x) {
+             for (int z = minZ; z <= maxZ; ++z) {
+                 for (int y = minY; y <= maxY; ++y) {
+-                    final BlockState state = level.getBlockStateIfLoaded(pos.set(x, y, z));
++                    final BlockState state = chunk != null ? chunk.getBlockStateFinal(x, y, z) : level.getBlockStateIfLoaded(pos.set(x, y, z));
+                     if (state == null || !state.pulse$inertInside()) {
+                         return false;
+                     }
+                 }
+             }
+         }
++        // Both branches of getOnPos(0.2F) return the support position if its Y already matches.
++        final BlockPos support = this.mainSupportingBlockPos.orElse(null);
++        if (chunk != null && support != null && support.getY() == Mth.floor(this.getY() - 0.2F)
++            && chunkX == (support.getX() >> 4) && chunkZ == (support.getZ() >> 4) && !level.isOutsideBuildHeight(support.getY())) {
++            return chunk.getBlockState(support).pulse$inertStepOn();
++        }
++        // Pulse end - Reuse loaded chunk for idle player checks
+         final BlockState below = level.getBlockStateIfLoaded(this.getOnPosLegacy());
+         return below != null && below.pulse$inertStepOn();
+     }
