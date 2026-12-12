@@ -157,6 +157,7 @@ public class ConfigManager {
     public static int spawnChunkInterval = 4;
     public static boolean spawnBackoff = true;
     public static boolean queueSpawns = true;
+    public static boolean splitJoins = true;
     public static boolean spreadChunkSaves = true;
     public static int randomTickBatch = 40;
 
@@ -518,6 +519,9 @@ public class ConfigManager {
                     .get();
 
             // Performance - Login
+            splitJoins = new Setting<>(config, "performance.login.split-joins", true)
+                    .validateType(Boolean.class)
+                    .get();
             asyncPlayerDataPrefetch = new Setting<>(config, "performance.login.async-player-data", true)
                     .validateType(Boolean.class)
                     .get();
@@ -1091,6 +1095,9 @@ public class ConfigManager {
                 # Read and upgrade player data on an IO thread during the configuration phase instead of twice on
                 # the main thread when the player spawns.
                 async-player-data: true
+                # Create and load a joining player in one tick and place them in the world in one of the next four, instead
+                # of both in one tick.
+                split-joins: true
             
               # Networking.
               network:

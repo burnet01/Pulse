@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 07:02:32 -0600
+Subject: [PATCH] Split joins
+
+A join took about 3 ms in one tick, half of it for creating and loading the player. That now happens when the client is done
+with its configuration, and the player enters the world in one of the next four ticks, the first with little else to do.
+All login checks still run right before that. The messages of PlayerJoinEvent and PlayerServerFullCheckEvent are only
+converted for plugins that read them.
+
+Config: performance.login.split-joins
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+index 7f6e514e336d76e6d456c0d802e4dc8ac6603df8..db037786fa0fa926599a22e7e839f13676088457 100644
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -199,9 +199,31 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+             this.pulse$waitingToJoin = true;
+             return;
+         }
++        // Pulse start - Split joins
++        // Creating and loading the player takes about as long as placing them in the world, so the latter waits for one of
++        // the next ticks. All join checks run then.
++        if (dev.pulsemc.pulse.ConfigManager.splitJoins && this.prepareSpawnTask != null) {
++            final long start = System.nanoTime();
++            try {
++                this.pulse$waitingToJoin = this.prepareSpawnTask.pulse$createPlayer(this.connection, this.createCookie(this.clientInformation));
++            } catch (Exception ex) {
++                LOGGER.error("Couldn't place player in world", (Throwable)ex);
++                this.disconnect(DISCONNECT_REASON_INVALID_DATA);
++                return;
++            } finally {
++                this.server.getConnection().pulse$joined(System.nanoTime() - start);
++            }
++            if (this.pulse$waitingToJoin) {
++                this.pulse$waitingSince = System.nanoTime();
++                this.pulse$createdTick = MinecraftServer.currentTick;
++                return;
++            }
++        }
++        // Pulse end - Split joins
+         this.pulse$enterWorld();
+     }
+ 
++    private int pulse$createdTick = -1; // Pulse - Split joins
+     private static final long PULSE_MAX_JOIN_WAIT = java.util.concurrent.TimeUnit.SECONDS.toNanos(15L); // connections time out after 30
+     private boolean pulse$waitingToJoin;
+     private long pulse$waitingSince;
+@@ -241,6 +263,12 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+     public void tick() {
+         // Pulse start - Spread mass joins
+         if (this.pulse$waitingToJoin) {
++            // Pulse start - Split joins: not in the tick that created the player, and on a tick with little else to do
++            if (this.pulse$createdTick >= 0 && MinecraftServer.currentTick - this.pulse$createdTick < 5
++                && (MinecraftServer.currentTick == this.pulse$createdTick || dev.pulsemc.pulse.Turns.canRest() && (MinecraftServer.currentTick & 3) != 1)) {
++                return;
++            }
++            // Pulse end - Split joins
+             if (this.server.getConnection().pulse$mayJoin() || System.nanoTime() - this.pulse$waitingSince > PULSE_MAX_JOIN_WAIT) {
+                 this.pulse$waitingToJoin = false;
+                 if (this.connection.isConnected()) {
+diff --git a/net/minecraft/server/network/config/PrepareSpawnTask.java b/net/minecraft/server/network/config/PrepareSpawnTask.java
+index c8fee2fec8887a34f5dfa4b2163ac92e48f5ae29..efc826a833bd23f2ecfa87cab3a10d953455b4c3 100644
+--- a/net/minecraft/server/network/config/PrepareSpawnTask.java
++++ b/net/minecraft/server/network/config/PrepareSpawnTask.java
+@@ -162,6 +162,17 @@ public class PrepareSpawnTask implements ConfigurationTask {
+         }
+     }
+ 
++    // Pulse start - Split joins
++    /** Creates and loads the player without placing them in the world yet; {@link #spawnPlayer} does that in a later tick. */
++    public boolean pulse$createPlayer(final Connection connection, final CommonListenerCookie cookie) {
++        if (connection.savedPlayerForLegacyEvents == null && this.state instanceof PrepareSpawnTask.Ready ready) {
++            ready.create(connection, cookie);
++            return true;
++        }
++        return false;
++    }
++    // Pulse end - Split joins
++
+     public void keepAlive() {
+         if (this.state instanceof PrepareSpawnTask.Ready ready) {
+             ready.keepAlive();
+@@ -282,7 +293,31 @@ public class PrepareSpawnTask implements ConfigurationTask {
+             this.spawnLevel.getChunkSource().addTicketWithRadius(TicketType.PLAYER_SPAWN, new ChunkPos(BlockPos.containing(this.spawnPosition)), 3);
+         }
+ 
++        // Pulse start - Split joins
++        private @Nullable ServerPlayer created;
++        private Optional<ValueInput> createdData = Optional.empty();
++        private ProblemReporter.@Nullable ScopedCollector createdProblems;
++
+         public ServerPlayer spawn(Connection connection, CommonListenerCookie cookie) {
++            if (this.created == null || connection.savedPlayerForLegacyEvents != null) { // a login event may have made its own player meanwhile
++                this.create(connection, cookie);
++            }
++            final ServerPlayer player = this.created;
++            final Optional<ValueInput> data = this.createdData;
++            this.created = null;
++            this.createdData = Optional.empty();
++            try (ProblemReporter.ScopedCollector problems = this.createdProblems) {
++                PrepareSpawnTask.this.server.getPlayerList().placeNewPlayer(connection, player, cookie);
++                data.ifPresent(valueInput -> {
++                    player.loadAndSpawnEnderPearls(valueInput);
++                    player.loadAndSpawnParentVehicle(valueInput);
++                });
++            }
++            return player;
++        }
++
++        private void create(Connection connection, CommonListenerCookie cookie) {
++            // Pulse end - Split joins
+             ChunkPos chunkPos = new ChunkPos(BlockPos.containing(this.spawnPosition));
+             this.spawnLevel.waitForEntities(chunkPos, 3);
+             // Paper start - configuration api - possibly use legacy saved server player instance
+@@ -299,8 +334,10 @@ public class PrepareSpawnTask implements ConfigurationTask {
+             }
+             // Paper end - configuration api - possibly use legacy saved server player instance
+ 
+-            ServerPlayer var7;
+-            try (ProblemReporter.ScopedCollector scopedCollector = new ProblemReporter.ScopedCollector(serverPlayer.problemPath(), PrepareSpawnTask.LOGGER)) {
++            // Pulse start - Split joins
++            final ProblemReporter.ScopedCollector scopedCollector = new ProblemReporter.ScopedCollector(serverPlayer.problemPath(), PrepareSpawnTask.LOGGER); // closed after placing the player
++            {
++            // Pulse end - Split joins
+                 Optional<ValueInput> optional = PrepareSpawnTask.this.pulse$loadPlayerData() // Pulse - Async player data prefetch
+                     // CraftBukkit start
+                     .map(tag -> {
+@@ -326,15 +363,12 @@ public class PrepareSpawnTask implements ConfigurationTask {
+                 }
+                 // Paper end - Entity#getEntitySpawnReason
+                 serverPlayer.snapTo(this.spawnPosition, this.spawnAngle.x, this.spawnAngle.y);
+-                PrepareSpawnTask.this.server.getPlayerList().placeNewPlayer(connection, serverPlayer, cookie);
+-                optional.ifPresent(valueInput -> {
+-                    serverPlayer.loadAndSpawnEnderPearls(valueInput);
+-                    serverPlayer.loadAndSpawnParentVehicle(valueInput);
+-                });
+-                var7 = serverPlayer;
++                // Pulse start - Split joins
++                this.created = serverPlayer;
++                this.createdData = optional;
++                this.createdProblems = scopedCollector;
++                // Pulse end - Split joins
+             }
+-
+-            return var7;
+         }
+     }
+ 
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index ae72365c51756e3d21cb44cda1d67cef964e6fdd..aee98aaf2975f2a664caf1b14594dad3a267855e 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -237,14 +237,19 @@ public abstract class PlayerList {
+         // Ensure that player inventory is populated with its viewer
+         player.containerMenu.transferTo(player.containerMenu, bukkitPlayer);
+ 
+-        org.bukkit.event.player.PlayerJoinEvent playerJoinEvent = new org.bukkit.event.player.PlayerJoinEvent(bukkitPlayer, io.papermc.paper.adventure.PaperAdventure.asAdventure(mutableComponent)); // Paper - Adventure
++        dev.pulsemc.pulse.LazyEvents.Join playerJoinEvent = new dev.pulsemc.pulse.LazyEvents.Join(bukkitPlayer, mutableComponent); // Paper - Adventure // Pulse - Convert login messages when read
+         this.cserver.getPluginManager().callEvent(playerJoinEvent);
+ 
+         if (!player.connection.isAcceptingMessages()) {
+             return;
+         }
+ 
+-        final net.kyori.adventure.text.Component jm = playerJoinEvent.joinMessage();
++        // Pulse start - Convert login messages when read: nobody looked at it, so send the original
++        if (playerJoinEvent.untouched()) {
++            this.server.getPlayerList().broadcastSystemMessage(joinMessage, false);
++        }
++        final net.kyori.adventure.text.Component jm = playerJoinEvent.untouched() ? null : playerJoinEvent.joinMessage();
++        // Pulse end - Convert login messages when read
+ 
+         if (jm != null && !jm.equals(net.kyori.adventure.text.Component.empty())) { // Paper - Adventure
+             joinMessage = io.papermc.paper.adventure.PaperAdventure.asVanilla(jm); // Paper - Adventure
+@@ -915,9 +920,9 @@ public abstract class PlayerList {
+     // Paper start - whitelist verify event / login event
+     public LoginResult canBypassFullServerLogin(final NameAndId nameAndId, final LoginResult currentResult) {
+         final boolean shouldKick = this.players.size() >= this.getMaxPlayers() && !(/*player.hasPermission("purpur.joinfullserver") || */this.canBypassPlayerLimit(nameAndId)); // Purpur - Allow player join full server by permission TODO: this hasn't worked for a while, so comment it out until we can reliably check perms of the player joining
+-        final io.papermc.paper.event.player.PlayerServerFullCheckEvent fullCheckEvent = new io.papermc.paper.event.player.PlayerServerFullCheckEvent(
++        final io.papermc.paper.event.player.PlayerServerFullCheckEvent fullCheckEvent = new dev.pulsemc.pulse.LazyEvents.FullCheck( // Pulse - Convert login messages when read
+             new com.destroystokyo.paper.profile.CraftPlayerProfile(nameAndId),
+-            io.papermc.paper.adventure.PaperAdventure.asAdventure(currentResult.message),
++            currentResult.message, // Pulse - Convert login messages when read
+             shouldKick
+         );
+ 
