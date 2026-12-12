@@ -197,10 +197,10 @@ public class PulseBuffer implements NetworkBuffer {
             processBlockQueue();
         }
 
+        // Nothing queued by us. What others left in the channel is flushed at the end of the tick (resumeFlushing).
+        if (bufferedCount.get() == 0 && !listener.connection.pulse$hasOutbox()) return; // Pulse - Main thread network outbox
+
         long pending = getPendingBytes();
-
-        if (bufferedCount.get() == 0 && pending == 0 && !listener.connection.pulse$hasOutbox()) return; // Pulse - Main thread network outbox
-
         Metrics.totalBytesSent.addAndGet(pending);
 
         listener.connection.flushChannel();

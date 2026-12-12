@@ -48,6 +48,7 @@ public class ConfigManager {
     // Performance - Entities
     public static boolean skipIdleTravel = true;
     public static boolean restingMinecarts = true;
+    public static boolean sleepingEntities = true;
     public static boolean skipSameSectionMoveChecks = true;
     public static boolean skipVerticalPlayerAreaUpdates = true;
     public static boolean shortCircuitSpawnDistance = true;
@@ -81,8 +82,8 @@ public class ConfigManager {
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
     public static boolean localIdleContacts = true;
-    public static int lightTicksMoving = 5;
-    public static int lightTicksIdle = 10;
+    public static int lightTicksMoving = 10;
+    public static int lightTicksIdle = 20;
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
     public static boolean skipZeroMovement = true;
@@ -119,7 +120,7 @@ public class ConfigManager {
     public static int[] spawnerValues = {-1, -1, -1, -1, -1, -1};
     public static int spawnerGeneration;
     public static int farTrackDistance = 32;
-    public static int trackerChangeInterval = 3;
+    public static int trackerChangeInterval = 5;
     public static int farTrackInterval = 3;
     public static int crowdTrackInterval = 1;
     public static int crowdTrackViewers = 128;
@@ -142,7 +143,7 @@ public class ConfigManager {
     public static boolean parallelListCheck = true;
     public static boolean trackerSlotScan = true;
     public static boolean mediumGroupSlotScan = true;
-    public static boolean inlineSmallTrackerScans = false;
+    public static boolean inlineSmallTrackerScans = true;
     public static boolean joinTickSlices = true;
     public static boolean boundViewerGroups = true;
     public static boolean reusePairingAttributes = true;
@@ -302,6 +303,9 @@ public class ConfigManager {
             mobAiExempt = aiExempt;
 
             // Performance - Entities
+            sleepingEntities = new Setting<>(config, "performance.entities.sleeping-entities", true)
+                    .validateType(Boolean.class)
+                    .get();
             restingMinecarts = new Setting<>(config, "performance.entities.resting-minecarts", true)
                     .validateType(Boolean.class)
                     .get();
@@ -350,7 +354,7 @@ public class ConfigManager {
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
                     .get();
-            trackerChangeInterval = new Setting<>(config, "performance.tracker.change-interval", 3)
+            trackerChangeInterval = new Setting<>(config, "performance.tracker.change-interval", 5)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Tracker change interval must be >= 1! Provided: %s")
                     .get();
@@ -495,13 +499,13 @@ public class ConfigManager {
             localIdleContacts = new Setting<>(config, "performance.players.local-idle-contacts", true)
                     .validateType(Boolean.class)
                     .get();
-            lightTicksMoving = new Setting<>(config, "performance.players.light-ticks.moving-interval", 5)
+            lightTicksMoving = new Setting<>(config, "performance.players.light-ticks.moving-interval", 10)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1 && 10 % val == 0, "Light tick intervals must be 1, 2, 5 or 10! Provided: %s")
                     .get();
-            lightTicksIdle = new Setting<>(config, "performance.players.light-ticks.idle-interval", 10)
+            lightTicksIdle = new Setting<>(config, "performance.players.light-ticks.idle-interval", 20)
                     .validateType(Integer.class)
-                    .validate(val -> val >= 1 && 10 % val == 0, "Light tick intervals must be 1, 2, 5 or 10! Provided: %s")
+                    .validate(val -> val >= 1 && 20 % val == 0, "Idle light tick interval must be 1, 2, 4, 5, 10 or 20! Provided: %s")
                     .get();
             idlePlayerInterval = new Setting<>(config, "performance.players.idle-check-interval", 4)
                     .validateType(Integer.class)
@@ -561,7 +565,7 @@ public class ConfigManager {
             joinTickSlices = new Setting<>(config, "performance.join-tick-slices", true)
                     .validateType(Boolean.class)
                     .get();
-            inlineSmallTrackerScans = new Setting<>(config, "performance.tracker.inline-small-scans", false)
+            inlineSmallTrackerScans = new Setting<>(config, "performance.tracker.inline-small-scans", true)
                     .validateType(Boolean.class)
                     .get();
             mediumGroupSlotScan = new Setting<>(config, "performance.tracker.medium-group-slot-scan", true)
@@ -951,6 +955,9 @@ public class ConfigManager {
                 # Minecarts standing still on a rail are only fully ticked once a second, until something moves or hits them
                 # or the rail changes (mineshafts are full of chest minecarts).
                 resting-minecarts: true
+                # Mobs frozen by ai-mode and minecarts at rest are left out of the entity tick and the tracker until
+                # something moves, hurts or changes them.
+                sleeping-entities: true
                 # Skip redundant entity section lookups for movement inside one chunk section.
                 skip-same-section-move-checks: true
                 # Player chunk-area maps depend on horizontal movement and view distances.
@@ -1040,11 +1047,11 @@ public class ConfigManager {
                 local-idle-contacts: true
                 # A player with nothing going on (no damage, effects, open menu, item in use, special blocks, ...) gets a full
                 # tick only every this many ticks, the ticks in between just advance timers. Anything that happens brings the
-                # full tick back at once. Item pickup and worn armor changes can show up that many ticks late.
-                # Allowed: 1 (= off), 2, 5, 10. idle = standing still for a second.
+                # full tick back at once. Items that plugins change without going through the inventory can show up that many
+                # ticks late. Allowed: 1 (= off), 2, 5, 10; idle (= standing still for a second) also 4 and 20.
                 light-ticks:
-                  moving-interval: 5
-                  idle-interval: 10
+                  moving-interval: 10
+                  idle-interval: 20
             
               # Player login.
               login:
@@ -1113,7 +1120,7 @@ public class ConfigManager {
                 # Also use slot-scan for groups of 32 to 63 nearby viewers.
                 medium-group-slot-scan: true
                 # Avoid worker scheduling for small slot scans (up to 32,768 potential entity/viewer pairs).
-                inline-small-scans: false
+                inline-small-scans: true
                 # Use group bounds to skip individual distance checks when every viewer is in or out of range.
                 bound-viewer-groups: true
                 # Reuse the list of attributes sent to new viewers while reading fresh values for each packet.
@@ -1122,7 +1129,7 @@ public class ConfigManager {
                 narrow-nearby-viewers: false
                 # When players move between chunks nearby (but the entity itself barely moved), re-check who can see
                 # the entity on a staggered tick at most this many ticks later instead of immediately. 1 = vanilla.
-                change-interval: 3
+                change-interval: 5
                 # Players farther than this many blocks from a viewer send that viewer only every Nth movement update
                 # (with an exact position resync), cutting crowd packet volume roughly by N. Close range is untouched.
                 far-player-distance: 32

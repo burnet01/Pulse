@@ -197,6 +197,18 @@ index cc65db7582cc12cb8cbde6a372fecab533811ede..b7f1631c7354c9e89d854c40244f2c68
              for (LevelChunk levelChunk : list) {
                  this.tickSpawningChunk(levelChunk, timeInhabited, filteredSpawningCategories, spawnState);
              }
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 28f2f0658dd5d17129a667c982ed70901fedd87a..f590c63401f57c19dcd98847bf412a58ea0ae4c3 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1103,6 +1103,7 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+     public void tickPrecipitation(BlockPos pos) {
+         BlockPos heightmapPos = this.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, pos);
+         BlockPos blockPos = heightmapPos.below();
++        if (!this.isRaining() && !this.getBlockState(blockPos).getFluidState().is(net.minecraft.world.level.material.Fluids.WATER)) return; // Pulse - Batched chunk ticks: without rain only water can change, so don't look up the biome of anything else
+         Biome biome = this.getBiome(heightmapPos).value();
+         if (biome.shouldFreeze(this, blockPos)) {
+             org.bukkit.craftbukkit.event.CraftEventFactory.handleBlockFormEvent(this, blockPos, Blocks.ICE.defaultBlockState(), Block.UPDATE_ALL, null); // CraftBukkit
 diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
 index fcfb2936de12ef7e9f87cde860e7fb04b6332121..3d979fd5b14b49ab5ce53d44544c92da1a6af437 100644
 --- a/net/minecraft/world/level/NaturalSpawner.java

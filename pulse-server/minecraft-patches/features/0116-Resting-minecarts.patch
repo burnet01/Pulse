@@ -9,10 +9,10 @@ nothing is now only ticked fully once a second until something moves or hits it 
 Config: performance.entities.resting-minecarts
 
 diff --git a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
-index 48099ae66045b6e78ec52832e3b972ac9c9bc246..5a14cd041141ce45e6ed8bba61f63b8ea6874d22 100644
+index 48099ae66045b6e78ec52832e3b972ac9c9bc246..f9fe56f1564df1217a28d7aaeac60ccef5c6191f 100644
 --- a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
 +++ b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
-@@ -285,8 +285,65 @@ public abstract class AbstractMinecart extends VehicleEntity {
+@@ -285,8 +285,66 @@ public abstract class AbstractMinecart extends VehicleEntity {
          return this.isInWater() ? 0.005 : 0.04;
      }
  
@@ -45,9 +45,9 @@ index 48099ae66045b6e78ec52832e3b972ac9c9bc246..5a14cd041141ce45e6ed8bba61f63b8e
 +    }
 +
 +    private void pulse$planRest(final double x, final double y, final double z, final float yaw, final Vec3 motion) {
-+        if (!dev.pulsemc.pulse.ConfigManager.restingMinecarts || this.isNewBehavior || this instanceof MinecartFurnace || !this.onRails
-+            || this.getX() != x || this.getY() != y || this.getZ() != z || this.getYRot() != yaw
-+            || motion.x != 0.0 || motion.z != 0.0 || !this.getDeltaMovement().equals(motion)
++        if (!dev.pulsemc.pulse.ConfigManager.restingMinecarts || this.isNewBehavior || this instanceof MinecartFurnace || !this.onRails && !this.onGround()
++            || Math.abs(this.getX() - x) > 1.0E-4 || Math.abs(this.getY() - y) > 1.0E-4 || Math.abs(this.getZ() - z) > 1.0E-4 || this.getYRot() != yaw
++            || Math.abs(motion.x) > 1.0E-4 || Math.abs(motion.z) > 1.0E-4 || Math.abs(this.getDeltaMovement().y - motion.y) > 1.0E-7
 +            || this.isVehicle() || this.isPassenger() || this.isInWater() || this.isInLava() || this.getHurtTime() > 0 || this.getDamage() > 0.0F
 +            || org.bukkit.event.vehicle.VehicleUpdateEvent.getHandlerList().getRegisteredListeners().length != 0) {
 +            return;
@@ -58,10 +58,11 @@ index 48099ae66045b6e78ec52832e3b972ac9c9bc246..5a14cd041141ce45e6ed8bba61f63b8e
 +        if (this.pulse$restAt.is(Blocks.ACTIVATOR_RAIL) || this.pulse$restBelow.is(Blocks.ACTIVATOR_RAIL)) {
 +            return; // acts on the cart every tick
 +        }
-+        this.pulse$restX = x;
-+        this.pulse$restY = y;
-+        this.pulse$restZ = z;
++        this.pulse$restX = this.getX();
++        this.pulse$restY = this.getY();
++        this.pulse$restZ = this.getZ();
 +        this.pulse$restYaw = yaw;
++        if (motion.x != 0.0 || motion.z != 0.0) this.setDeltaMovement(0.0, motion.y, 0.0); // drag never quite gets it to zero
 +        this.pulse$restMotion = this.getDeltaMovement();
 +        this.pulse$restTicks = 19;
 +    }
@@ -78,7 +79,7 @@ index 48099ae66045b6e78ec52832e3b972ac9c9bc246..5a14cd041141ce45e6ed8bba61f63b8e
          // Purpur start - Minecart settings and WASD controls
          if (!this.isNewBehavior) {
              if (storedMaxSpeed != level().purpurConfig.minecartMaxSpeed) {
-@@ -335,6 +392,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
+@@ -335,6 +393,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
          }
  
          this.firstTick = false;

@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 03:40:23 -0600
+Subject: [PATCH] Tracker and connection looks on turn
+
+The tracker loaded the player lists of every entity's chunk in every tick to find out that it was not this entity's
+turn to look at its viewers. It now asks that first, and looks at changed lists every 5 instead of 3 ticks. Keepalives,
+idle kicks and spam limits are measured in seconds, so each connection looks at them every fourth tick.
+
+Config: performance.tracker.change-interval
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 596db31e739def2974504b009d3c32ed452ee2c9..bf492fa3a3a64570bb7fb9cbdab8162f8fab643a 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -474,6 +474,8 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         new java.util.concurrent.atomic.AtomicReference<>();
+     private int pulse$outboxCapacity = 16;
+ 
++    private volatile boolean pulse$unflushed; // Pulse - Tracker and connection looks on turn: something was written without a flush, outside the outbox
++
+     public boolean pulse$hasOutbox() {
+         return !this.pulse$outbox.isEmpty();
+     }
+@@ -495,9 +497,14 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     private void pulse$drainOutbox(final boolean flush) {
+         final java.util.ArrayList<Object> batch = this.pulse$outbox;
+         if (batch.isEmpty()) {
+-            if (flush) {
++            // Pulse start - Tracker and connection looks on turn
++            // Every tick ended with a flush task for every player's event loop, and most of them had nothing to flush.
++            // Plugins may write to the channel without flushing, so do look now and then.
++            if (flush && (this.pulse$unflushed || !dev.pulsemc.pulse.ConfigManager.cheapEntityChecks || (this.tickCount & 3) == 0)) {
++                this.pulse$unflushed = false;
+                 this.flush();
+             }
++            // Pulse end - Tracker and connection looks on turn
+             return;
+         }
+         final boolean reuse = dev.pulsemc.pulse.ConfigManager.reuseOutboxBatches;
+@@ -635,6 +642,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         this.sentPackets++;
+         if (this.channel.eventLoop().inEventLoop()) {
+             this.doSendPacket(packet, sendListener, flush);
++            if (!flush) this.pulse$unflushed = true; // Pulse - Tracker and connection looks on turn
+         // Pulse start - Main thread network outbox
+         } else if (dev.pulsemc.pulse.ConfigManager.networkOutbox && dev.pulsemc.pulse.ParallelWorlds.ownsOutbox(this.getPlayer())) { // Pulse - Parallel world ticking: main thread, or the player's world thread
+             this.pulse$outbox.add(sendListener == null ? packet : new PulseQueued(packet, sendListener));
+@@ -644,6 +652,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         // Pulse end - Main thread network outbox
+         } else {
+             this.channel.eventLoop().execute(() -> this.doSendPacket(packet, sendListener, flush));
++            if (!flush) this.pulse$unflushed = true; // Pulse - Tracker and connection looks on turn
+         }
+     }
+ 
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index d362b298928f6035a9bfaa0b150aa0ddb8257598..b5c5ac6529a06443322938722d9840e34b435403 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -2360,6 +2360,22 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         // Read-only: whether moonrise$tick would change anything. Runs on tracker workers while the main thread waits.
+         boolean pulse$scan(final ca.spottedleaf.moonrise.common.misc.NearbyPlayers.TrackedChunk chunk) {
+             this.pulse$changesFound = false; // Pulse - Find tracker changes by slot
++            // Pulse start - Tracker looks on turn
++            // Viewers are looked at every few ticks unless the entity went far. Find out that it is not this entity's turn
++            // before loading the lists of its chunk.
++            final int turn = net.minecraft.server.MinecraftServer.currentTick + this.entity.getId();
++            if (this.lastChunkUpdate != -1L && this.lastTrackedChunk != null
++                && turn % dev.pulsemc.pulse.ConfigManager.trackerChangeInterval != 0 && turn % dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval != 0) {
++                if (this.entity.pulse$sleepUntil >= net.minecraft.server.MinecraftServer.currentTick) {
++                    return false;
++                }
++                final double dx = this.entity.getX() - this.pulse$lastFullX;
++                final double dz = this.entity.getZ() - this.pulse$lastFullZ;
++                if (dx * dx + dz * dz < 4.0) {
++                    return false;
++                }
++            }
++            // Pulse end - Tracker looks on turn
+             if (chunk == null) {
+                 return true;
+             }
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index 921059096ff86880e2491376086f7dbf25fb3fe0..752c7b907ba84bac9fd8e9fb8fc86e1fa146f381 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -320,7 +320,7 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+ 
+             // Pulse - Cheap keepalive timeout checks: the timeout is measured in seconds, so polling the concurrent
+             // queue once every 16 ticks (staggered per connection) is enough.
+-            io.papermc.paper.util.KeepAlive.PendingKeepAlive oldest = dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && ((net.minecraft.server.MinecraftServer.currentTick + System.identityHashCode(this)) & 15) != 0 ? null : this.keepAlive.pendingKeepAlives.peek();
++            io.papermc.paper.util.KeepAlive.PendingKeepAlive oldest = dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && ((net.minecraft.server.MinecraftServer.currentTick + System.identityHashCode(this)) & 12) != 0 ? null : this.keepAlive.pendingKeepAlives.peek();
+             if (oldest != null && (currTime - oldest.txTimeNS()) > java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(KEEPALIVE_LIMIT)) {
+                 LOGGER.info("{} was kicked due to keepalive timeout!", this.playerProfile().name());
+                 this.disconnect(TIMEOUT_DISCONNECTION_MESSAGE, io.papermc.paper.connection.DisconnectionReason.TIMEOUT); // Paper - kick event cause
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index 6aac9cbfa541e57274085549dd213bf46a6b7263..5508233efff5340905b8cd3a4a151e36359b24d6 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -407,12 +407,16 @@ public class ServerGamePacketListenerImpl
+         if (this.isDisconnected()) return; // Paper
+         this.pulse$ackBlockChanges();
+ 
+-        if (this.server.isPaused() || !this.tickPlayer()) {
++        // Pulse start - Tracker and connection looks on turn: timeouts and spam limits are measured in seconds
++        final boolean pulse$turns = dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && !this.server.isPaused();
++        if ((this.server.isPaused() || !this.tickPlayer()) && (!pulse$turns || (this.tickCount & 3) == 0)) {
++            final int pulse$ticks = pulse$turns ? 4 : 1;
+             this.keepConnectionAlive();
+-            this.chatSpamThrottler.tick();
+-            this.dropSpamThrottler.tick();
+-            this.tabSpamThrottler.tick(); // Paper - configurable tab spam limits
+-            this.recipeSpamPackets.tick(); // Paper - auto recipe limit
++            this.chatSpamThrottler.pulse$tick(pulse$ticks);
++            this.dropSpamThrottler.pulse$tick(pulse$ticks);
++            this.tabSpamThrottler.pulse$tick(pulse$ticks); // Paper - configurable tab spam limits
++            this.recipeSpamPackets.pulse$tick(pulse$ticks); // Paper - auto recipe limit
++            // Pulse end - Tracker and connection looks on turn
+             if (this.player.getLastActionTime() > 0L
+                 && this.server.playerIdleTimeout() > 0
+                 && Util.getMillis() - this.player.getLastActionTime() > TimeUnit.MINUTES.toMillis(this.server.playerIdleTimeout())
+diff --git a/net/minecraft/util/TickThrottler.java b/net/minecraft/util/TickThrottler.java
+index d989ccc765c2d7da5a378a18dfb994d7acf06fac..76fc06634dea68848cfc6f6b9c10dea82d5b60e5 100644
+--- a/net/minecraft/util/TickThrottler.java
++++ b/net/minecraft/util/TickThrottler.java
+@@ -25,6 +25,12 @@ public class TickThrottler {
+         // CraftBukkit end
+     }
+ 
++    // Pulse start - Tracker and connection looks on turn
++    public void pulse$tick(final int ticks) {
++        for (int val; (val = this.count.get()) > 0 && !this.count.compareAndSet(val, Math.max(0, val - ticks)); ) ;
++    }
++    // Pulse end - Tracker and connection looks on turn
++
+     public boolean isUnderThreshold() {
+         // CraftBukkit start - use thread-safe field access instead
+         return this.count.get() < this.threshold;
