@@ -5,23 +5,24 @@ Subject: [PATCH] Group players by chunk for spawning
 
 
 diff --git a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
-index 9494dc5e7af17a809869bc8369454fa6025fefc6..3686ee5a25e4ae6e18643253eabf36e68850e7ef 100644
+index 9494dc5e7af17a809869bc8369454fa6025fefc6..1d58e544e541c1eb46a06fd036a0ddd71306ca95 100644
 --- a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
 +++ b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
-@@ -72,7 +72,140 @@ public final class NearbyPlayers {
+@@ -72,7 +72,141 @@ public final class NearbyPlayers {
          this.world = world;
      }
  
 +    // Pulse start - Group players by chunk for spawning
 +    // Spawning and random ticks ask for hundreds of chunks whether any player is near, and walked every player for the
 +    // chunks where the answer is no. A crowd stands in few chunks, so compare those first. The answers are the same.
++    public static boolean pulse$group = true; // for measuring; the results are the same either way
 +    private int pulse$version;
 +    private final PulseGroups pulse$groups = new PulseGroups();
 +
 +    /** Players by the chunk they are in, or null if there are too few players per chunk to gain anything. Main thread only. */
 +    public PulseGroups pulse$groups() {
 +        final int size = this.players.size();
-+        if (size < 32) {
++        if (size < 32 || !pulse$group) {
 +            return null;
 +        }
 +        final PulseGroups groups = this.pulse$groups;
@@ -149,7 +150,7 @@ index 9494dc5e7af17a809869bc8369454fa6025fefc6..3686ee5a25e4ae6e18643253eabf36e6
          final TrackedPlayer[] newTrackers = new TrackedPlayer[TOTAL_MAP_TYPES];
          if (this.players.putIfAbsent(player, newTrackers) != null) {
              throw new IllegalStateException("Already have player " + player);
-@@ -95,7 +228,9 @@ public final class NearbyPlayers {
+@@ -95,7 +229,9 @@ public final class NearbyPlayers {
      }
  
      public void removePlayer(final ServerPlayer player) {
@@ -159,7 +160,7 @@ index 9494dc5e7af17a809869bc8369454fa6025fefc6..3686ee5a25e4ae6e18643253eabf36e6
          if (players == null) {
              return; // May be called during teleportation before the player is actually placed
          }
-@@ -117,6 +252,7 @@ public final class NearbyPlayers {
+@@ -117,6 +253,7 @@ public final class NearbyPlayers {
      }
  
      public void tickPlayer(final ServerPlayer player) {
