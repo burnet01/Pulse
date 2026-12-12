@@ -1,8 +1,23 @@
 # Pulse performance work: handoff
 
-## Latest handoff (1000-player campaign, 2026-12-11)
+## Current target (2026-12-12)
 
-The goal is now **1000 players at 20 TPS, at about 10 to 15 MSPT**.
+60 players at 0.2 average MSPT. Use `mixed` for 21 AFK, 33 walking and 6 fighting near spawn.
+AFK bots send a status packet once a second and keep their view fixed. The active split keeps
+the factions benchmark's 10% PvP share. Use AC power, simulation distance 6 and JFR.
+
+Local baseline with patch 0105 (stop checking spawn distances at the first eligible player
+within 24 blocks, `performance.entities.short-circuit-spawn-distance`, default true):
+`bench/run-bench.sh pulse-p86.jar p86-mixed60 60 mixed 90 50 "bench platform"`.
+Frozen AI, MoveListenerSample installed, in-place framing on, Lag Shield off.
+2.324 / 2.130 / 2.194 MSPT (2.22 average), 20 TPS, no kicks. Excludes the 10-tick tail.
+`bench/run/prof/p86-mixed60.jfr` has 352 server thread samples. ChunkMap.tick under
+ServerChunkCache.tick took 20%, entity ticking 17%, connections 16%, chunk ticking 10%.
+No matched p85 run yet, so this measures the build as a whole.
+
+## Previous handoff (1000-player campaign, 2026-12-11)
+
+The previous goal was **1000 players at 20 TPS, at about 10 to 15 MSPT**.
 - Every optimization is a feature patch with a config toggle.
 - Optimizations that keep vanilla behavior are on by default. Anything with a thread-safety or behavior risk is opt-in.
 

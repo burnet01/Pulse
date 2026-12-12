@@ -135,6 +135,7 @@ public class ConfigManager {
     public static boolean batchUserCacheSaves = true;
     public static boolean parallelListCheck = true;
     public static boolean trackerSlotScan = true;
+    public static boolean mediumGroupSlotScan = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
@@ -517,6 +518,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
                     .get();
             skipUnusedNearbyList = new Setting<>(config, "performance.tracker.skip-unused-nearby-list", true)
+                    .validateType(Boolean.class)
+                    .get();
+            mediumGroupSlotScan = new Setting<>(config, "performance.tracker.medium-group-slot-scan", true)
                     .validateType(Boolean.class)
                     .get();
             trackerSlotScan = new Setting<>(config, "performance.tracker.slot-scan", true)
@@ -1030,9 +1034,11 @@ public class ConfigManager {
                 # When players nearby cross chunk borders, check on the tracker threads whether that changes who sees
                 # an entity, and only involve the main thread if it does. Big win with many players in one place.
                 parallel-list-check: true
-                # With 64 or more players around an entity, find out who should see it with bit masks and only update the
+                # For large groups, find out who should see an entity with bit masks and only update the
                 # viewers that changed. Not used for players in a hub area, or with entity culling or tracking-range-y.
                 slot-scan: true
+                # Also use slot-scan for groups of 32 to 63 nearby viewers.
+                medium-group-slot-scan: true
                 # Use the smaller viewer list for entities whose tracking range fits inside it.
                 narrow-nearby-viewers: false
                 # When players move between chunks nearby (but the entity itself barely moved), re-check who can see

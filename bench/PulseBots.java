@@ -20,6 +20,7 @@ import java.util.zip.*;
  * Usage: java PulseBots.java <host> <port> <protocol> <packets.json> <count> <joinPerSec> <mode> [seconds]
  * modes: idle | walk (spread out, flying, loads chunks) | crowd (ground random-walk near spawn + PvP)
  *        | factions (60% idle, 30% walking, 10% fighting near spawn)
+ *        | mixed (35% AFK, 55% walking, 10% fighting near spawn)
  */
 public class PulseBots {
     static String host; static int port, protocol;
@@ -377,7 +378,7 @@ public class PulseBots {
                         send(id("play", "serverbound", "interact"), new Buf().varInt(target).varInt(1).bool(false));
                     }
                 }
-                case "factions", "spread" -> {
+                case "factions", "spread", "mixed" -> {
                     // spread: first walk (10 b/s) to a random home within SPREAD blocks of spawn, then act like factions there.
                     if (mode.equals("spread") && !home) {
                         if (ticks == 1) {
@@ -390,11 +391,11 @@ public class PulseBots {
                         send(id("play", "serverbound", "move_player_pos"), new Buf().f64(x).f64(y).f64(z).u8(1));
                         return;
                     }
-                    // Realistic mix: 60% mostly idle (status packet every second, look around now and then),
-                    // 30% walking around spawn, 10% fighting (walk + attack). Roles are fixed per bot index.
+                    // Both mixes reserve every tenth slot for PvP. Mixed AFK bots send only status updates.
+                    boolean mixed = mode.equals("mixed");
                     int role = index % 10;
-                    if (role < 6) {
-                        if (ticks % 100 == index % 100) {
+                    if (mixed ? index % 20 < 7 : role < 6) {
+                        if (!mixed && ticks % 100 == index % 100) {
                             float yaw = rnd.nextFloat() * 360f - 180f;
                             send(id("play", "serverbound", "move_player_rot"), new Buf().f32(yaw).f32(0).u8(1));
                         } else if (ticks % 20 == index % 20) {

@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 02:01:19 -0600
+Subject: [PATCH] Use tracker slots for medium groups
+
+Tracking accounted for 20% of p86 mixed60 server thread samples. Allow the existing slot scan for 32-63 viewers under performance.tracker.medium-group-slot-scan.
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 6eefe67258137d71a33bd0c3944bead73a601a35..0d6a826066f5f0f4cc9cffd41ec168b4611887a3 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -2122,8 +2122,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         boolean pulse$changesFound;
+ 
+         private boolean pulse$canScanBySlot(final int viewers) {
++            // Pulse start - Use tracker slots for medium groups
++            final int minimum = dev.pulsemc.pulse.ConfigManager.mediumGroupSlotScan ? 32 : 64;
+             return dev.pulsemc.pulse.ConfigManager.trackerSlotScan
+-                && viewers >= 64 && viewers >= ChunkMap.this.pulse$slotX.length >>> 4
++                && viewers >= minimum && viewers >= ChunkMap.this.pulse$slotX.length >>> 4
++            // Pulse end - Use tracker slots for medium groups
+                 && !this.entity.pulseIsVirtual()
+                 && !(this.entity instanceof ServerPlayer player && (player.isSpectator() || player.pulse$inHub && dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()))
+                 && !dev.pulsemc.pulse.ConfigManager.entityCulling
