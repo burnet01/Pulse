@@ -81,7 +81,7 @@ public class ConfigManager {
     public static boolean skipZeroMovement = true;
     public static int pickupInterval = 2;
     public static boolean playerTouchIndex = true;
-    public static boolean skipPlayerPushes = true;
+    public static boolean skipEntityPushing = true;
     public static boolean playerFootsteps = true;
     public static boolean leafDecay = true;
     public static boolean sleepIdleBlockEntities = true;
@@ -445,7 +445,7 @@ public class ConfigManager {
             playerTouchIndex = new Setting<>(config, "performance.players.index-touch-candidates", true)
                     .validateType(Boolean.class)
                     .get();
-            skipPlayerPushes = new Setting<>(config, "performance.players.skip-player-pushes", true)
+            skipEntityPushing = new Setting<>(config, "performance.entities.skip-pushing", true)
                     .validateType(Boolean.class)
                     .get();
             skipZeroMovement = new Setting<>(config, "performance.entities.skip-zero-movement", true).validateType(Boolean.class).get();
@@ -866,6 +866,9 @@ public class ConfigManager {
                 merge-tnt: true
                 # Entities that are not moving at all skip the whole collision pass (from VMP). Same result.
                 skip-zero-movement: true
+                # Don't push mobs and players apart when they touch (every one of them scanned for that every tick).
+                # max-entity-cramming still works. Set to false for vanilla pushing.
+                skip-pushing: true
                 # Mobs look for their nearest player to decide despawning once every this many ticks (staggered)
                 # instead of every tick. The random far-away despawn chance is scaled to keep the same rate. 1 = vanilla.
                 despawn-check-interval: 4
@@ -892,9 +895,6 @@ public class ConfigManager {
                 # Players look for items/xp/arrows to pick up every this many ticks (staggered) instead of every
                 # tick. 1 = vanilla.
                 pickup-interval: 2
-                # Don't compute players pushing each other on the server. Clients do their own pushing and the server's
-                # result is never sent. Players still push mobs, and max-entity-cramming still counts players.
-                skip-player-pushes: true
                 # Omit ordinary server players from pickup scans because their touch handler is empty.
                 index-touch-candidates: true
                 # Write player data files (.dat) on a background thread. The data is still captured on the main
