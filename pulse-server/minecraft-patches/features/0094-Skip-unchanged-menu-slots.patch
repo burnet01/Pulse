@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:44:31 -0600
+Subject: [PATCH] Skip unchanged menu slots
+
+
+diff --git a/net/minecraft/world/inventory/AbstractContainerMenu.java b/net/minecraft/world/inventory/AbstractContainerMenu.java
+index 19bdb38a69dcdb3d30f08a85b3e9c3d6d723191f..acb8740b63f2d72689833c74a36ea89d7053b5a5 100644
+--- a/net/minecraft/world/inventory/AbstractContainerMenu.java
++++ b/net/minecraft/world/inventory/AbstractContainerMenu.java
+@@ -259,6 +259,11 @@ public abstract class AbstractContainerMenu {
+     public void broadcastChanges() {
+         for (int i = 0; i < this.slots.size(); i++) {
+             ItemStack item = this.slots.get(i).getItem();
++            // Pulse start - Skip unchanged menu slots
++            if (ItemStack.matches(this.lastSlots.get(i), item) && (this.suppressRemoteUpdates || this.remoteSlots.get(i).matches(item))) {
++                continue;
++            }
++            // Pulse end - Skip unchanged menu slots
+             Supplier<ItemStack> supplier = Suppliers.memoize(item::copy);
+             this.triggerSlotListeners(i, item, supplier);
+             this.synchronizeSlotToRemote(i, item, supplier);

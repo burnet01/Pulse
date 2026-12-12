@@ -82,6 +82,7 @@ public class ConfigManager {
     public static int pickupInterval = 2;
     public static boolean playerTouchIndex = true;
     public static boolean skipEntityPushing = true;
+    public static boolean skipMoveRollback = true;
     public static boolean playerFootsteps = true;
     public static boolean leafDecay = true;
     public static boolean sleepIdleBlockEntities = true;
@@ -445,6 +446,9 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Pickup interval must be >= 1! Provided: %s")
                     .get();
             playerTouchIndex = new Setting<>(config, "performance.players.index-touch-candidates", true)
+                    .validateType(Boolean.class)
+                    .get();
+            skipMoveRollback = new Setting<>(config, "performance.entities.skip-move-rollback", true)
                     .validateType(Boolean.class)
                     .get();
             skipEntityPushing = new Setting<>(config, "performance.entities.skip-pushing", true)
@@ -877,6 +881,9 @@ public class ConfigManager {
                 # Don't push mobs and players apart when they touch (every one of them scanned for that every tick).
                 # max-entity-cramming still works. Set to false for vanilla pushing.
                 skip-pushing: true
+                # Players are moved back to their old position and forward again around every PlayerMoveEvent. Skip that
+                # while no plugin listens to the event.
+                skip-move-rollback: true
                 # Mobs look for their nearest player to decide despawning once every this many ticks (staggered)
                 # instead of every tick. The random far-away despawn chance is scaled to keep the same rate. 1 = vanilla.
                 despawn-check-interval: 4
