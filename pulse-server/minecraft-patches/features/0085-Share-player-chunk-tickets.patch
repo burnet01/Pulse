@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:26:53 -0600
+Subject: [PATCH] Share player chunk tickets
+
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+index 7129c5e1920008ac54f3a8ac83f5589396f4e4e9..1c05d5037e90459f81bf5c288e22c2e5edd069d6 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+@@ -184,6 +184,74 @@ public final class RegionizedPlayerChunkLoader {
+         this.world = world;
+     }
+ 
++    // Pulse start - Share player chunk tickets
++    // Every player holds a ticket on every chunk around them. With many players in one place each chunk collects a
++    // ticket per player, and each chunk border crossing inserts into and removes from dozens of those long sorted
++    // sets. Only the highest level matters, so players share one ticket per chunk and level: it is added for the
++    // first holder and removed (leaving the usual delayed unload ticket) with the last.
++    private static final Long PULSE_SHARED_ID = 0L; // player ids start at 1
++    private static final int PULSE_COUNT_BITS = 21;
++    private static final long PULSE_COUNT_MASK = (1L << PULSE_COUNT_BITS) - 1L;
++    final boolean pulse$shareTickets = dev.pulsemc.pulse.ConfigManager.sharePlayerTickets; // fixed while the world is loaded
++    private final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap pulse$holders = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
++    // One queue for all players: the holder counts change right away, so whoever flushes next must also flush the
++    // ticket another player has already queued.
++    private final ArrayDeque<ChunkHolderManager.TicketOperation<?, ?>> pulse$sharedTicketOps = new ArrayDeque<>();
++
++    private static int pulse$holderShift(final int level) {
++        return level == TICK_TICKET_LEVEL ? 0 : level == GENERATED_TICKET_LEVEL ? PULSE_COUNT_BITS : PULSE_COUNT_BITS * 2;
++    }
++
++    private boolean pulse$hold(final long chunk, final int level) {
++        final int shift = pulse$holderShift(level);
++        return ((this.pulse$holders.addTo(chunk, 1L << shift) >>> shift) & PULSE_COUNT_MASK) == 0L;
++    }
++
++    private boolean pulse$release(final long chunk, final int level) {
++        final int shift = pulse$holderShift(level);
++        final long before = this.pulse$holders.get(chunk);
++        final long count = (before >>> shift) & PULSE_COUNT_MASK;
++        if (count == 0L) {
++            throw new IllegalStateException("Player chunk ticket released more often than it was added");
++        }
++        final long after = before - (1L << shift);
++        if (after == 0L) {
++            this.pulse$holders.remove(chunk);
++        } else {
++            this.pulse$holders.put(chunk, after);
++        }
++        return count == 1L;
++    }
++
++    void pulse$addTicket(final long chunk, final int level) {
++        if (this.pulse$hold(chunk, level)) {
++            this.pulse$sharedTicketOps.addLast(ChunkHolderManager.TicketOperation.addOp(chunk, PLAYER_TICKET, level, PULSE_SHARED_ID));
++        }
++    }
++
++    void pulse$moveTicket(final long chunk, final int to, final int from) {
++        final boolean add = this.pulse$hold(chunk, to);
++        final boolean remove = this.pulse$release(chunk, from);
++        if (add && remove) {
++            this.pulse$sharedTicketOps.addLast(ChunkHolderManager.TicketOperation.addAndRemove(
++                chunk, PLAYER_TICKET, to, PULSE_SHARED_ID, PLAYER_TICKET, from, PULSE_SHARED_ID
++            ));
++        } else if (add) {
++            this.pulse$sharedTicketOps.addLast(ChunkHolderManager.TicketOperation.addOp(chunk, PLAYER_TICKET, to, PULSE_SHARED_ID));
++        } else if (remove) {
++            this.pulse$sharedTicketOps.addLast(ChunkHolderManager.TicketOperation.removeOp(chunk, PLAYER_TICKET, from, PULSE_SHARED_ID));
++        }
++    }
++
++    void pulse$delayTicket(final long chunk, final int level) {
++        if (this.pulse$release(chunk, level)) {
++            this.pulse$sharedTicketOps.addLast(ChunkHolderManager.TicketOperation.addAndRemove(
++                chunk, PLAYER_TICKET_DELAYED, level, PULSE_SHARED_ID, PLAYER_TICKET, level, PULSE_SHARED_ID
++            ));
++        }
++    }
++    // Pulse end - Share player chunk tickets
++
+     public void addPlayer(final ServerPlayer player) {
+         TickThread.ensureTickThread(player, "Cannot add player to player chunk loader async");
+         if (!((ChunkSystemServerPlayer)player).moonrise$isRealPlayer()) {
+@@ -396,12 +464,28 @@ public final class RegionizedPlayerChunkLoader {
+ 
+         private volatile boolean removed;
+ 
++        private final RegionizedPlayerChunkLoader pulse$tickets; // Pulse - Share player chunk tickets: null when off
++
+         public PlayerChunkLoaderData(final ServerLevel world, final ServerPlayer player) {
+             this.world = world;
+             this.player = player;
++            // Pulse start - Share player chunk tickets
++            final RegionizedPlayerChunkLoader loader = ((ChunkSystemServerLevel)world).moonrise$getPlayerChunkLoader();
++            this.pulse$tickets = loader.pulse$shareTickets ? loader : null;
++            // Pulse end - Share player chunk tickets
+         }
+ 
+         private void flushDelayedTicketOps() {
++            // Pulse start - Share player chunk tickets
++            if (this.pulse$tickets != null) {
++                final ArrayDeque<ChunkHolderManager.TicketOperation<?, ?>> shared = this.pulse$tickets.pulse$sharedTicketOps;
++                if (!shared.isEmpty()) {
++                    ((ChunkSystemServerLevel)this.world).moonrise$getChunkTaskScheduler().chunkHolderManager.performTicketUpdates(shared);
++                    shared.clear();
++                }
++                return;
++            }
++            // Pulse end - Share player chunk tickets
+             if (this.delayedTicketOps.isEmpty()) {
+                 return;
+             }
+@@ -474,6 +558,12 @@ public final class RegionizedPlayerChunkLoader {
+                     return;
+                 }
+ 
++                // Pulse start - Share player chunk tickets
++                if (parameter.pulse$tickets != null) {
++                    parameter.pulse$tickets.pulse$delayTicket(chunk, level);
++                    return;
++                }
++                // Pulse end - Share player chunk tickets
+                 parameter.pushDelayedTicketOp(ChunkHolderManager.TicketOperation.addAndRemove(
+                         chunk,
+                         PLAYER_TICKET_DELAYED, level, parameter.idBoxed,
+@@ -496,6 +586,13 @@ public final class RegionizedPlayerChunkLoader {
+                     return;
+                 }
+ 
++                // Pulse start - Share player chunk tickets
++                if (parameter.pulse$tickets != null) {
++                    parameter.pulse$tickets.pulse$delayTicket(chunk, TICK_TICKET_LEVEL);
++                    parameter.pulse$tickets.pulse$addTicket(chunk, GENERATED_TICKET_LEVEL);
++                    return;
++                }
++                // Pulse end - Share player chunk tickets
+                 // Since we are possibly downgrading the ticket level, we add the delayed unload ticket so that
+                 // the level is kept for a short period of time
+                 parameter.pushDelayedTicketOp(ChunkHolderManager.TicketOperation.addAndRemove(
+@@ -690,6 +787,7 @@ public final class RegionizedPlayerChunkLoader {
+                     if (prev != CHUNK_TICKET_STAGE_NONE) {
+                         throw new IllegalStateException("Previous state should be " + CHUNK_TICKET_STAGE_NONE + ", not " + prev);
+                     }
++                    if (this.pulse$tickets != null) this.pulse$tickets.pulse$addTicket(chunk, LOADED_TICKET_LEVEL); else // Pulse - Share player chunk tickets
+                     this.pushDelayedTicketOp(
+                         ChunkHolderManager.TicketOperation.addOp(
+                             chunk, PLAYER_TICKET, LOADED_TICKET_LEVEL, this.idBoxed
+@@ -778,6 +876,7 @@ public final class RegionizedPlayerChunkLoader {
+                 if (prev != CHUNK_TICKET_STAGE_LOADED) {
+                     throw new IllegalStateException("Previous state should be " + CHUNK_TICKET_STAGE_LOADED + ", not " + prev);
+                 }
++                if (this.pulse$tickets != null) this.pulse$tickets.pulse$moveTicket(chunkKey, GENERATED_TICKET_LEVEL, LOADED_TICKET_LEVEL); else // Pulse - Share player chunk tickets
+                 this.pushDelayedTicketOp(
+                     ChunkHolderManager.TicketOperation.addAndRemove(
+                             chunkKey,
+@@ -803,6 +902,7 @@ public final class RegionizedPlayerChunkLoader {
+ 
+                 // only gets here if all neighbours were marked as generated or ticking themselves
+                 this.tickingQueue.dequeueLong();
++                if (this.pulse$tickets != null) this.pulse$tickets.pulse$moveTicket(pendingTicking, TICK_TICKET_LEVEL, GENERATED_TICKET_LEVEL); else // Pulse - Share player chunk tickets
+                 this.pushDelayedTicketOp(
+                     ChunkHolderManager.TicketOperation.addAndRemove(
+                             pendingTicking,

@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:26:53 -0600
+Subject: [PATCH] Check changed viewer lists on tracker workers
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 9f0db2e0abb5add6783f504f291c18e4bec34d39..e862f63d45cae72ac372f082554be404f9332762 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -2031,13 +2031,32 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 return true;
+             }
+             final ca.spottedleaf.moonrise.common.list.ReferenceList<ServerPlayer> players = chunk.getPlayers(ca.spottedleaf.moonrise.common.misc.NearbyPlayers.NearbyMapType.VIEW_DISTANCE);
+-            if (players == null || this.lastChunkUpdate != chunk.getUpdateCount() || this.lastTrackedChunk != chunk) {
++            if (players == null) {
+                 return true;
+             }
++            // Pulse start - Check changed viewer lists on tracker workers
++            // In a crowd somebody crosses a chunk border nearly every tick, which changes the viewer list of every
++            // chunk around. Almost no pair changes with it, so find that out here instead of on the main thread.
++            final long updateCount = chunk.getUpdateCount();
++            final boolean listChanged = this.lastChunkUpdate != updateCount || this.lastTrackedChunk != chunk;
++            if (listChanged) {
++                if (!dev.pulsemc.pulse.ConfigManager.parallelListCheck || this.lastChunkUpdate == -1L || this.pulse$canUseLocalViewerList()) {
++                    return true;
++                }
++                final int changeInterval = dev.pulsemc.pulse.ConfigManager.trackerChangeInterval;
++                if (changeInterval > 1 && this.lastTrackedChunk == chunk) {
++                    final double cdx = this.entity.getX() - this.pulse$lastFullX;
++                    final double cdz = this.entity.getZ() - this.pulse$lastFullZ;
++                    if (cdx * cdx + cdz * cdz < 4.0 && (net.minecraft.server.MinecraftServer.currentTick + this.entity.getId()) % changeInterval != 0) {
++                        return false; // deferred: moonrise$tick would return early as well
++                    }
++                }
++            }
++            // Pulse end - Check changed viewer lists on tracker workers
+             final int pulseInterval = dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval;
+             final double mdx = this.entity.getX() - this.pulse$lastFullX;
+             final double mdz = this.entity.getZ() - this.pulse$lastFullZ;
+-            if (pulseInterval > 1 && mdx * mdx + mdz * mdz < 4.0 && (net.minecraft.server.MinecraftServer.currentTick + this.entity.getId()) % pulseInterval != 0) {
++            if (!listChanged && pulseInterval > 1 && mdx * mdx + mdz * mdz < 4.0 && (net.minecraft.server.MinecraftServer.currentTick + this.entity.getId()) % pulseInterval != 0) {
+                 return false; // throttled: moonrise$tick would return early as well
+             }
+             final ServerPlayer[] playersRaw = players.getRawDataUnchecked();
+@@ -2045,11 +2064,24 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             this.pulse$seenMask();
+             this.pulse$seenExact = true;
+             try {
++            int seenInList = 0;
+             for (int i = 0, len = players.size(); i < len; ++i) {
+                 if (this.pulse$pairChanges(playersRaw[i])) {
+                     return true;
+                 }
++                if (listChanged && this.pulse$isSeen(playersRaw[i])) {
++                    ++seenInList;
++                }
++            }
++            // Pulse start - Check changed viewer lists on tracker workers
++            if (listChanged) {
++                if (seenInList != this.seenBy.size()) {
++                    return true; // a tracked viewer left the list
++                }
++                this.lastChunkUpdate = updateCount;
++                this.lastTrackedChunk = chunk;
+             }
++            // Pulse end - Check changed viewer lists on tracker workers
+             } finally {
+                 this.pulse$seenExact = false;
+             }

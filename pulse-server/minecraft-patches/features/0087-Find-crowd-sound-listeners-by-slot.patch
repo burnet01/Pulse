@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 22:26:54 -0600
+Subject: [PATCH] Find crowd sound listeners by slot
+
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index e862f63d45cae72ac372f082554be404f9332762..0d91d62deaede4e40607415b58e213d81493241f 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1255,6 +1255,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     final dev.pulsemc.pulse.network.SharedFrames pulse$farFrames = new dev.pulsemc.pulse.network.SharedFrames();
+     private long[] pulse$scratch = PULSE_NO_BITS;
+     private double[] pulse$slotX = new double[0];
++    private double[] pulse$slotY = new double[0]; // Pulse - Find crowd sound listeners by slot
+     private double[] pulse$slotZ = new double[0];
+ 
+     /** A cleared player slot mask, valid until the next call. */
+@@ -1276,18 +1277,45 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final ServerPlayer[] owners = PULSE_SLOT_OWNERS;
+         if (this.pulse$slotX.length < owners.length) {
+             this.pulse$slotX = new double[owners.length];
++            this.pulse$slotY = new double[owners.length]; // Pulse - Find crowd sound listeners by slot
+             this.pulse$slotZ = new double[owners.length];
+         }
++        java.util.Arrays.fill(this.pulse$slotX, Double.NaN); // Pulse - Find crowd sound listeners by slot: not in this world
+         for (final ServerPlayer player : this.level.players()) {
+             final int slot = player.pulse$trackerSlot;
+             if (slot >= 0 && slot < this.pulse$slotX.length) {
+                 this.pulse$slotX[slot] = player.getX();
+                 this.pulse$slotZ[slot] = player.getZ();
++                this.pulse$slotY[slot] = player.getY(); // Pulse - Find crowd sound listeners by slot
+             }
+         }
+         return true;
+     }
+ 
++    // Pulse start - Find crowd sound listeners by slot
++    // Sets the bit of every player of this world within the radius, by the positions of the last tracker run: a tick
++    // old at most, which can't be heard at the edge of a sound. Returns false when there are no positions yet.
++    public boolean pulse$maskWithin(final long[] mask, final double x, final double y, final double z, final double radiusSq) {
++        final double[] slotX = this.pulse$slotX;
++        final double[] slotY = this.pulse$slotY;
++        final double[] slotZ = this.pulse$slotZ;
++        if (slotX.length == 0 || (slotX.length >>> 6) > mask.length) {
++            return false;
++        }
++        for (int word = 0, base = 0; base < slotX.length; ++word, base += 64) {
++            long bits = 0L;
++            for (int i = 0; i < 64; ++i) {
++                final double dx = slotX[base + i] - x;
++                final double dy = slotY[base + i] - y;
++                final double dz = slotZ[base + i] - z;
++                bits |= (dx * dx + dy * dy + dz * dz < radiusSq ? 1L : 0L) << i;
++            }
++            mask[word] |= bits;
++        }
++        return true;
++    }
++    // Pulse end - Find crowd sound listeners by slot
++
+     private static volatile long[][] pulseGroups = new long[0][];
+ 
+     // Slots whose number modulo period equals group. Cached for the period last used.
+diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
+index 4bbea56b17d9a744b9d1f48104f133224d72c5fe..ae72365c51756e3d21cb44cda1d67cef964e6fdd 100644
+--- a/net/minecraft/server/players/PlayerList.java
++++ b/net/minecraft/server/players/PlayerList.java
+@@ -986,7 +986,13 @@ public abstract class PlayerList {
+                         exceptBukkit = null; // Pulse - Cheap canSee: hidden from nobody
+                     }
+                     int sent = 0;
+-                    for (int i = 0, len = nearby.size(); i < len; ++i) {
++                    // Pulse start - Find crowd sound listeners by slot
++                    final boolean masked = shared != null && exceptBukkit == null && nearby.size() >= 64 && chunkMap.pulse$maskWithin(shared, x, y, z, radiusSq);
++                    if (masked && except instanceof ServerPlayer exceptPlayer && exceptPlayer.pulse$trackerSlot >= 0) {
++                        shared[exceptPlayer.pulse$trackerSlot >>> 6] &= ~(1L << exceptPlayer.pulse$trackerSlot);
++                    }
++                    for (int i = 0, len = masked ? 0 : nearby.size(); i < len; ++i) {
++                    // Pulse end - Find crowd sound listeners by slot
+                         final ServerPlayer serverPlayer = raw[i];
+                         if (serverPlayer == except) {
+                             continue;

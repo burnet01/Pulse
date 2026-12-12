@@ -123,6 +123,8 @@ public class ConfigManager {
     public static int trackerUpdateInterval = 5;
     public static boolean narrowTrackerViewers = false;
     public static boolean skipUnusedNearbyList = true;
+    public static boolean sharePlayerTickets = true;
+    public static boolean parallelListCheck = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
@@ -496,6 +498,12 @@ public class ConfigManager {
                     .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
                     .get();
             skipUnusedNearbyList = new Setting<>(config, "performance.tracker.skip-unused-nearby-list", true)
+                    .validateType(Boolean.class)
+                    .get();
+            parallelListCheck = new Setting<>(config, "performance.tracker.parallel-list-check", true)
+                    .validateType(Boolean.class)
+                    .get();
+            sharePlayerTickets = new Setting<>(config, "performance.chunk-loading.share-player-tickets", true)
                     .validateType(Boolean.class)
                     .get();
             narrowTrackerViewers = new Setting<>(config, "performance.tracker.narrow-nearby-viewers", false)
@@ -926,6 +934,10 @@ public class ConfigManager {
                 shared-broadcast-frames: true
             
               # Chunk sending.
+              chunk-loading:
+                # Let players in the same area share one chunk ticket per chunk instead of adding one each. Chunks load
+                # and unload the same way. Read when a world loads.
+                share-player-tickets: true
               chunk-sending:
                 # Build each chunk's packet once and share it between all players it is sent to until the chunk
                 # changes (blocks, block entities, biomes or light). Big win when many players join or gather in the
@@ -945,6 +957,9 @@ public class ConfigManager {
                 # Don't maintain the 33 chunk radius nearby-player list, which nothing uses. Makes walking across chunk
                 # borders cheaper and saves memory. Applies to players who join after a change.
                 skip-unused-nearby-list: true
+                # When players nearby cross chunk borders, check on the tracker threads whether that changes who sees
+                # an entity, and only involve the main thread if it does. Big win with many players in one place.
+                parallel-list-check: true
                 # Use the smaller viewer list for entities whose tracking range fits inside it.
                 narrow-nearby-viewers: false
                 # When players move between chunks nearby (but the entity itself barely moved), re-check who can see
