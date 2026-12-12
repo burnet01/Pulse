@@ -169,8 +169,12 @@ public final class HostBench extends JavaPlugin {
         // Quits are spread over several ticks. Fresh player files put the crowd back at spawn for every run.
         for (int i = 0; i < 60 && botsOnline(); i++) Thread.sleep(1000);
         Thread.sleep(3000);
+        Set<String> ids = new HashSet<>(); // only the bots' files, never a real player's
+        for (int i = 0; i <= 5000; i++) ids.add(UUID.nameUUIDFromBytes(("OfflinePlayer:bot" + i).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
         for (String w : new String[]{"world", "world_nether", "world_the_end"}) if (Files.isDirectory(Path.of(w, "playerdata")))
-            try (var files = Files.list(Path.of(w, "playerdata"))) { for (Path f : files.toList()) Files.deleteIfExists(f); }
+            try (var files = Files.list(Path.of(w, "playerdata"))) {
+                for (Path f : files.toList()) if (ids.contains(f.getFileName().toString().split("\\.")[0])) Files.deleteIfExists(f);
+            }
         command("bench platform"); Thread.sleep(10_000);
         command("bench label " + label + "-warmup");
         List<String> cmd = new ArrayList<>();
