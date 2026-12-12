@@ -45,8 +45,11 @@ public final class HostBench extends JavaPlugin {
                 if (a[0].equals("run")) run(a[1], count, seconds, a.length > 4 ? a[4] : "crowd");
                 else {
                     for (int i = 1; i <= Integer.parseInt(a[4]); i++) for (String mode : new String[]{"off", "on"}) {
-                        command("movelistener " + mode); Thread.sleep(1000);
-                        run(a[1] + "-listener-" + mode + i, count, seconds, "crowd");
+                        boolean parallel = a.length > 5 && a[5].equals("parallel"); // what is switched off and on: parallel player ticks or the move listener
+                        if (parallel) Class.forName("dev.pulsemc.pulse.ConfigManager").getField("parallelPlayerTicks").setBoolean(null, mode.equals("on"));
+                        else command("movelistener " + mode);
+                        Thread.sleep(1000);
+                        run(a[1] + (parallel ? "-parallel-" : "-listener-") + mode + i, count, seconds, "crowd");
                         Thread.sleep(15_000);
                     }
                     command("movelistener off");

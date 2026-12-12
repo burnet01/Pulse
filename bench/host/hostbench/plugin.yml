@@ -6,4 +6,4 @@ depend: [PulseBench, MoveListenerSample]
 commands:
   hostbench:
     permission: pulsebench.admin
-    usage: /hostbench <suite name bots seconds rounds | run label bots seconds>
+    usage: /hostbench <suite name bots seconds rounds [parallel] | run label bots seconds [mode]>
