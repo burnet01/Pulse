@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 06:40:11 -0600
+Subject: [PATCH] Queue spawned mobs
+
+Adding a naturally spawned mob to the world and its first tick cost 400 to 500 us, in the same tick that had just searched
+the place and created the mob. While ticks rest, such mobs now wait for the next tick without spawning turns and join one
+per such tick. They count towards the mob caps at once, and the place is checked again before they join. Jockeys and
+ocelots join directly, as before.
+
+Config: performance.spawning.queue-spawns
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index 2177b6cd5a2f4ac642a6d24851bddaa6d02c152e..e8e22bde153e0501fb0b08351fcfa561ca701483 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -599,7 +599,36 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         profiler.pop();
+     }
+ 
++    // Pulse start - Queue spawned mobs
++    // Adding a mob to the world and its first tick cost about as much as everything that came before, in the same tick.
++    // While ticks rest, naturally spawned mobs wait for the next tick without spawning turns and join one per such tick.
++    // They already count towards the mob caps. If the place got blocked meanwhile, the mob does not appear.
++    private final java.util.ArrayDeque<net.minecraft.world.entity.Mob> pulse$spawnQueue = new java.util.ArrayDeque<>();
++
++    public boolean pulse$queueSpawn(final net.minecraft.world.entity.Mob mob) {
++        if (!dev.pulsemc.pulse.ConfigManager.queueSpawns || !dev.pulsemc.pulse.Turns.canRest() || this.pulse$spawnQueue.size() >= 16
++            || mob.isPassenger() || mob.isVehicle() // jockeys: the other half is already in the world
++            || mob instanceof net.minecraft.world.entity.animal.feline.Ocelot) { // has its own spawn reason
++            return false;
++        }
++        this.pulse$spawnQueue.add(mob);
++        return true;
++    }
++
++    private void pulse$addQueuedSpawn() {
++        if (this.pulse$spawnQueue.isEmpty() || (net.minecraft.server.MinecraftServer.currentTick & 3) != 1 && dev.pulsemc.pulse.Turns.canRest()) {
++            return;
++        }
++        final net.minecraft.world.entity.Mob mob = this.pulse$spawnQueue.poll();
++        if (!mob.isRemoved() && this.level.isPositionEntityTicking(mob.blockPosition()) && mob.checkSpawnObstruction(this.level)
++            && (this.level.getDifficulty() != net.minecraft.world.Difficulty.PEACEFUL || mob.getType().isAllowedInPeaceful())) {
++            this.level.addFreshEntityWithPassengers(mob, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL);
++        }
++    }
++    // Pulse end - Queue spawned mobs
++
+     private void tickChunks(ProfilerFiller profiler, long timeInhabited) {
++        this.pulse$addQueuedSpawn(); // Pulse - Queue spawned mobs
+         profiler.push("naturalSpawnCount");
+         // Pulse start - Rest ticks
+         if (this.lastSpawnState != null && dev.pulsemc.pulse.Turns.spawnStateClock(this.level.getGameTime()) % Math.max(1, dev.pulsemc.pulse.ConfigManager.spawnStateInterval) != 0 && this.chunkMap.pulse$noSpawnTurn()) {
+diff --git a/net/minecraft/world/level/NaturalSpawner.java b/net/minecraft/world/level/NaturalSpawner.java
+index 3d979fd5b14b49ab5ce53d44544c92da1a6af437..441d66e1d1a86b4f6167f997ce1bba790bebade0 100644
+--- a/net/minecraft/world/level/NaturalSpawner.java
++++ b/net/minecraft/world/level/NaturalSpawner.java
+@@ -304,6 +304,7 @@ public final class NaturalSpawner {
+                                     );
+                                     // CraftBukkit start
+                                     // SPIGOT-7045: Give ocelot babies back their special spawn reason. Note: This is the only modification required as ocelots count as monsters which means they only spawn during normal chunk ticking and do not spawn during chunk generation as starter mobs.
++                                    if (!level.getChunkSource().pulse$queueSpawn(mobForSpawn)) // Pulse - Queue spawned mobs
+                                     level.addFreshEntityWithPassengers(mobForSpawn, (mobForSpawn instanceof net.minecraft.world.entity.animal.feline.Ocelot && !((org.bukkit.entity.Ageable) mobForSpawn.getBukkitEntity()).isAdult()) ? org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OCELOT_BABY : org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.NATURAL);
+                                     if (!mobForSpawn.isRemoved()) {
+                                         ++i;
