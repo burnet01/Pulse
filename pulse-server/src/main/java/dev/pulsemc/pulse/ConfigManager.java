@@ -128,6 +128,8 @@ public class ConfigManager {
     public static boolean sharePlayerTickets = true;
     public static boolean skipIdleChunkLoaders = true;
     public static int quitBudgetMillis = 10;
+    public static volatile boolean parallelPlayerTicks = false;
+    public static int parallelPlayerThreads = 0;
     public static int joinBudgetMillis = 10;
     public static boolean batchUserCacheSaves = true;
     public static boolean parallelListCheck = true;
@@ -518,6 +520,13 @@ public class ConfigManager {
                     .get();
             parallelListCheck = new Setting<>(config, "performance.tracker.parallel-list-check", true)
                     .validateType(Boolean.class)
+                    .get();
+            parallelPlayerTicks = new Setting<>(config, "performance.players.parallel-ticks.enabled", false)
+                    .validateType(Boolean.class)
+                    .get();
+            parallelPlayerThreads = new Setting<>(config, "performance.players.parallel-ticks.threads", 0)
+                    .validateType(Integer.class)
+                    .validate(val -> val >= 0, "Parallel player tick threads must be >= 0! Provided: %s")
                     .get();
             joinBudgetMillis = new Setting<>(config, "performance.players.join-budget-ms", 10)
                     .validateType(Integer.class)
@@ -933,6 +942,14 @@ public class ConfigManager {
                 # Time per tick for saving and removing players who disconnected. When very many leave at once (a proxy
                 # going down), the rest follow in the next ticks, within about 20 seconds. 0 = all in the same tick.
                 quit-budget-ms: 10
+                # Parallel player ticks (opt-in, experimental): tick players of the same world on several threads. Only
+                # players who just stand or walk are ticked there. Damage, effects, pickups, containers and everything
+                # else that reaches beyond the player stays on the main thread, and so do all plugin events. Needs 64+
+                # players online and advancements off.
+                parallel-ticks:
+                  enabled: false
+                  # Including the main thread. 0 = a third of the CPU threads, at most 4.
+                  threads: 0
                 # Time per tick for letting new players into the world. When very many join at once, the rest wait on
                 # their loading screen for at most about 15 seconds. 0 = no limit.
                 join-budget-ms: 10
