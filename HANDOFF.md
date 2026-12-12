@@ -6,6 +6,49 @@
 AFK bots send a status packet once a second and keep their view fixed. The active split keeps
 the factions benchmark's 10% PvP share. Use AC power, simulation distance 6 and JFR.
 
+### Latest build p93 (2026-12-12)
+
+**The 0.2 MSPT target is still open.** Patch 0113, `Join completed tick slices`,
+is in outer commit `d116c86`, Minecraft commit `4650df9`. The rebuilt Paperclip jar
+matches `bench/run/pulse-p93.jar` by SHA-256. Patch reverse-check passed.
+
+- `performance.join-tick-slices` defaults to true. Tracker scans and opt-in parallel
+  player ticks wait for all work slices to finish. A late helper cannot claim a completed
+  slice. A semaphore bounds outstanding helpers even if workers stall across ticks.
+- Keep `performance.players.parallel-ticks.enabled` opt-in. It was on throughout this
+  comparison. Frozen AI, movement listener, in-place framing, simulation distance 6, AC.
+- The p92 profile recorded four tracker Future.get parks totaling 155.382 ms. Host CPU
+  averaged 40.4% on p92 versus 18.5% on p93. Compare modes within p93.
+
+The temporary test plugin switched 0113 off/on/on/off in 30-tick blocks for ten cycles.
+Results in ms from `bench/run/p93-ab60-timings.txt` and `bench/run/prof/p93-ab60.jfr`.
+JFR used the profile preset with `jdk.ThreadPark#threshold=50 us`. Wait columns total
+recorded main-thread parks across each set of 600 ticks.
+
+| 0113 | Mean | Median | p95 | Max | Tracker waits | Player waits |
+|---|---|---|---|---|---|---|
+| Off | 2.128 | 1.951 | 3.159 | 10.997 | 3.893 | 2.483 |
+| On | 2.049 | 1.899 | 2.843 | 9.658 | 0.319 | 1.777 |
+
+Eight of ten cycles favored 0113. Mean paired change -0.079 ms, standard error 0.093 ms.
+The mean gain is uncertain. Mixed run windows were 2.159 and 2.017 MSPT at 20 TPS,
+no kicks, 3,540 pairs verified, zero wrong or missing. Standalone scheduler checks passed
+20,000 concurrent batches, 1,000 batches with delayed helpers, rejection, interruption,
+failure propagation and waiting for already claimed work. The test plugin was restored.
+For a normal default-settings check use `VERIFY=true bash bench/run-bench.sh pulse-p93.jar p93-default60 60 mixed 60 50 "bench platform"`
+in Git Bash. This does not reproduce the temporary A/B instrumentation.
+
+**Next pass:** prioritize whole tick paths. Player bodies and tracking together accounted
+for 45.8% of in-tick samples in the seven-run analysis below. In p93, minecart behavior
+took 10.9% of all main-thread execution samples. The snapshot and final world each had
+ten chest minecarts with zero velocity in the spawn area, deep underground. Investigate
+the repeated track projection, move and block effects in OldMinecartBehavior. Verify
+rails, slopes, fluids, collisions, inventory behavior and plugin events before changing
+the resting path. Keep each test around 2-3 minutes, profile while testing, and leave
+outer commits and pushes to the owner.
+
+### Earlier mixed60 runs
+
 Local baseline with patch 0105 (stop checking spawn distances at the first eligible player
 within 24 blocks, `performance.entities.short-circuit-spawn-distance`, default true):
 `bench/run-bench.sh pulse-p86.jar p86-mixed60 60 mixed 90 50 "bench platform"`.
