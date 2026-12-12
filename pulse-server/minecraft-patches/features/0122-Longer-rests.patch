@@ -133,20 +133,51 @@ index d93a23a1bb49f5035343baf7b572874a49ab273a..176f0c582a2d35e3d6d1196cbab61f54
          ProfilerFiller profilerFiller = Profiler.get();
          this.handlingTick = true;
          TickRateManager tickRateManager = this.tickRateManager();
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 62097b986ac44b30f0fcd18553b0b62cf442238d..116eca4b9378bbaf761aa85ced32f2602a4854d7 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -730,7 +730,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         // CraftBukkit end
+         // Pulse start - Group turns: much of a player's tick runs on multiples of 10 and 20 of this counter
+         if (dev.pulsemc.pulse.ConfigManager.groupTurns) {
+-            this.tickCount += Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.player(this.getId()) - this.tickCount, 20);
++            this.tickCount += Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.player(this.getId()) - this.tickCount, 40);
+         }
+         // Pulse end - Group turns
+         this.connection.tickClientLoadTimeout();
+@@ -969,7 +969,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     private net.minecraft.world.entity.Pose pulse$lightPose;
+ 
+     private boolean pulse$inLightWindow() {
+-        // Full ticks stay on multiples of the interval, which divides 20: much of the full tick runs on every 10th or 20th tick.
++        // Full ticks stay on multiples of the interval, which divides 40: much of the full tick runs on every 10th or 20th tick.
+         return this.pulse$light && this.containerMenu == this.inventoryMenu && this.getCamera() == this
+             && this.tickCount % (this.pulse$stillFor >= 20 ? dev.pulsemc.pulse.ConfigManager.lightTicksIdle : dev.pulsemc.pulse.ConfigManager.lightTicksMoving) != 0;
+     }
 diff --git a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
-index f7282d2532ce77c837fc63da79d6c86758950d67..a3fb7e778d16b4b7cdca471737693445f5df46e5 100644
+index f7282d2532ce77c837fc63da79d6c86758950d67..20016b4eda27b5133669a5e2a03344f0f8438995 100644
 --- a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
 +++ b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+@@ -288,7 +288,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
+     // Pulse start - Resting minecarts
+     // A cart standing on a rail is projected onto the track, moved by nothing and checked for blocks and water every tick.
+     // Once a tick changed nothing, the next ones would not either: skip them until something moves or hits the cart, the rail
+-    // changes, or a second has passed. Others bumping into the cart change its motion, so they end the rest as well.
++    // changes, or four seconds have passed. Others bumping into the cart change its motion, so they end the rest as well.
+     private int pulse$restTicks;
+     private double pulse$restX, pulse$restY, pulse$restZ;
+     private float pulse$restYaw;
 @@ -306,10 +306,10 @@ public abstract class AbstractMinecart extends VehicleEntity {
              && this.getHurtTime() <= 0 && this.getDamage() <= 0.0F) {
              final BlockPos at = this.blockPosition();
              if (this.level().getBlockState(at) == this.pulse$restAt && this.level().getBlockState(at.below()) == this.pulse$restBelow) {
 -                // Pulse start - Sleeping entities: look at the rail every fourth tick
-+                // Pulse start - Sleeping entities: look at the ground every fourth tick; changes of a rail wake the cart
++                // Pulse start - Sleeping entities: look at the ground every eighth tick; changes of a rail wake the cart
                  if (dev.pulsemc.pulse.ConfigManager.sleepingEntities && (this.getClass() == Minecart.class || this.getClass() == MinecartChest.class)
                      && (this.moonrise$getTrackedEntity() == null || this.moonrise$getTrackedEntity().pulse$isUpToDate())) {
 -                    final int ticks = Math.min(3 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 4), this.pulse$restTicks); // Pulse - Group turns
-+                    final int ticks = this.onRails ? this.pulse$restTicks : Math.min(3 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 4), this.pulse$restTicks); // Pulse - Group turns
++                    final int ticks = this.onRails ? this.pulse$restTicks : Math.min(7 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 8), this.pulse$restTicks); // Pulse - Group turns
                      this.pulse$sleepUntil = net.minecraft.server.MinecraftServer.currentTick + ticks;
                      this.pulse$restTicks -= ticks;
                  }
@@ -167,6 +198,15 @@ index f7282d2532ce77c837fc63da79d6c86758950d67..a3fb7e778d16b4b7cdca471737693445
      private void pulse$planRest(final double x, final double y, final double z, final float yaw, final Vec3 motion) {
          if (!dev.pulsemc.pulse.ConfigManager.restingMinecarts || this.isNewBehavior || this instanceof MinecartFurnace || !this.onRails && !this.onGround()
              || Math.abs(this.getX() - x) > 1.0E-4 || Math.abs(this.getY() - y) > 1.0E-4 || Math.abs(this.getZ() - z) > 1.0E-4 || this.getYRot() != yaw
+@@ -341,7 +351,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
+         this.pulse$restYaw = yaw;
+         if (motion.x != 0.0 || motion.z != 0.0) this.setDeltaMovement(0.0, motion.y, 0.0); // drag never quite gets it to zero
+         this.pulse$restMotion = this.getDeltaMovement();
+-        this.pulse$restTicks = 19 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 20); // Pulse - Group turns
++        this.pulse$restTicks = 79 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 80); // Pulse - Group turns
+     }
+     // Pulse end - Resting minecarts
+ 
 diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
 index e7ffaad9315f67a5352cc8bd1a8a187b29f71738..8b8b1e88308273012de4505f9b87d161f29f255a 100644
 --- a/net/minecraft/world/level/chunk/LevelChunk.java

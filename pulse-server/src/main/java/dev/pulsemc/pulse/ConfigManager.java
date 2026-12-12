@@ -82,8 +82,8 @@ public class ConfigManager {
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
     public static boolean localIdleContacts = true;
-    public static int lightTicksMoving = 20;
-    public static int lightTicksIdle = 20;
+    public static int lightTicksMoving = 40;
+    public static int lightTicksIdle = 40;
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
     public static boolean skipZeroMovement = true;
@@ -146,13 +146,14 @@ public class ConfigManager {
     public static boolean inlineSmallTrackerScans = true;
     public static boolean joinTickSlices = true;
     public static boolean groupTurns = true;
+    public static boolean groupNetworkHandoffs = true;
     public static boolean restTicks = true;
     public static boolean boundViewerGroups = true;
     public static boolean reusePairingAttributes = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
     // Performance - Natural spawning
-    public static int spawnStateInterval = 20;
+    public static int spawnStateInterval = 40;
     public static int spawnChunkInterval = 4;
     public static boolean spawnBackoff = true;
     public static int randomTickBatch = 40;
@@ -501,13 +502,13 @@ public class ConfigManager {
             localIdleContacts = new Setting<>(config, "performance.players.local-idle-contacts", true)
                     .validateType(Boolean.class)
                     .get();
-            lightTicksMoving = new Setting<>(config, "performance.players.light-ticks.moving-interval", 20)
+            lightTicksMoving = new Setting<>(config, "performance.players.light-ticks.moving-interval", 40)
                     .validateType(Integer.class)
-                    .validate(val -> val >= 1 && 20 % val == 0, "Moving light tick interval must be 1, 2, 4, 5, 10 or 20! Provided: %s")
+                    .validate(val -> val >= 1 && 40 % val == 0, "Moving light tick interval must be 1, 2, 4, 5, 8, 10, 20 or 40! Provided: %s")
                     .get();
-            lightTicksIdle = new Setting<>(config, "performance.players.light-ticks.idle-interval", 20)
+            lightTicksIdle = new Setting<>(config, "performance.players.light-ticks.idle-interval", 40)
                     .validateType(Integer.class)
-                    .validate(val -> val >= 1 && 20 % val == 0, "Idle light tick interval must be 1, 2, 4, 5, 10 or 20! Provided: %s")
+                    .validate(val -> val >= 1 && 40 % val == 0, "Idle light tick interval must be 1, 2, 4, 5, 8, 10, 20 or 40! Provided: %s")
                     .get();
             idlePlayerInterval = new Setting<>(config, "performance.players.idle-check-interval", 4)
                     .validateType(Integer.class)
@@ -562,6 +563,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             boundViewerGroups = new Setting<>(config, "performance.tracker.bound-viewer-groups", true)
+                    .validateType(Boolean.class)
+                    .get();
+            groupNetworkHandoffs = new Setting<>(config, "performance.network.group-handoffs", true)
                     .validateType(Boolean.class)
                     .get();
             groupTurns = new Setting<>(config, "performance.group-turns", true)
@@ -619,7 +623,7 @@ public class ConfigManager {
             trackerThreads = pulseTrackerThreads > 0 ? pulseTrackerThreads : Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
 
             // Performance - Natural spawning
-            spawnStateInterval = new Setting<>(config, "performance.spawning.state-refresh-interval", 20)
+            spawnStateInterval = new Setting<>(config, "performance.spawning.state-refresh-interval", 40)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Spawn state refresh interval must be >= 1! Provided: %s")
                     .get();
@@ -1066,10 +1070,10 @@ public class ConfigManager {
                 # A player with nothing going on (no damage, effects, open menu, item in use, special blocks, ...) gets a full
                 # tick only every this many ticks, the ticks in between just advance timers. Anything that happens brings the
                 # full tick back at once. Items that plugins change without going through the inventory can show up that many
-                # ticks late. Allowed: 1 (= off), 2, 4, 5, 10, 20. Idle = standing still for a second.
+                # ticks late. Allowed: 1 (= off), 2, 4, 5, 8, 10, 20, 40. Idle = standing still for a second.
                 light-ticks:
-                  moving-interval: 20
-                  idle-interval: 20
+                  moving-interval: 40
+                  idle-interval: 40
             
               # Player login.
               login:
@@ -1079,6 +1083,9 @@ public class ConfigManager {
             
               # Networking.
               network:
+                # Hand the packets of all players to the network threads together at the end of the connection tick,
+                # instead of waking a network thread once per player.
+                group-handoffs: true
                 # Hand packets sent from the main thread to the network threads in one batch per flush instead of
                 # one task per packet. Big win with many players close together.
                 main-thread-outbox: true
@@ -1174,7 +1181,7 @@ public class ConfigManager {
                 chunk-range: 4
                 # Recount all entities for mob caps once every this many ticks instead of every tick.
                 # Spawns in between still count against the caps. 1 = vanilla.
-                state-refresh-interval: 20
+                state-refresh-interval: 40
                 # A chunk in which nothing spawned for 8 tries in a row is tried half as often, down to an eighth. It is back
                 # at the normal rate as soon as something spawns there.
                 back-off: true

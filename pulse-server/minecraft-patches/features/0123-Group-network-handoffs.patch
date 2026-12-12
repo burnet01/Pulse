@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 05:20:17 -0600
+Subject: [PATCH] Group network handoffs
+
+Every player's batch of packets became its own event loop task, which usually also woke the network thread. While the
+server ticks its connections, the batches are now collected per event loop and handed over as one task at the end.
+Anything else the main thread gives to an event loop meanwhile hands over the collected batches first, so the order of
+packets stays the same.
+
+Config: performance.network.group-handoffs
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 837af653a068fae21cd982259f4078fb57fbe300..7fb47cfed90f8b107f6e8a872aebdfbc82e059fe 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -353,6 +353,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                 outboundConfigurationTask = outboundConfigurationTask.andThen(ctx -> ctx.pipeline().addAfter("encoder", "unbundler", packetBundleUnpacker));
+             }
+ 
++            pulse$dispatchHandoffs(); // Pulse - Group network handoffs
+             boolean flag = protocolInfo.id() == ConnectionProtocol.LOGIN;
+             syncAfterConfigurationChange(this.channel.writeAndFlush(outboundConfigurationTask.andThen(ctx -> this.sendLoginDisconnect = flag)));
+         }
+@@ -526,7 +527,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         } else {
+             this.pulse$outbox = new java.util.ArrayList<>(capacity);
+         }
+-        this.channel.eventLoop().execute(() -> {
++        this.pulse$handOff(() -> { // Pulse - Group network handoffs
+             try {
+                 for (int i = 0, len = batch.size(); i < len; ++i) {
+                     final Object queued = batch.get(i);
+@@ -551,6 +552,53 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     }
+     // Pulse end - Main thread network outbox
+ 
++    // Pulse start - Group network handoffs
++    // Every player's batch used to wake its event loop on its own. While the server ticks its connections, batches are
++    // collected per event loop and handed over together at the end. Whatever else the main thread gives to an event loop
++    // in the meantime hands over the collected batches first, so nothing gets ahead of them.
++    private static boolean pulse$grouping;
++    private static final java.util.IdentityHashMap<io.netty.channel.EventLoop, java.util.ArrayList<Runnable>> PULSE_HANDOFFS = new java.util.IdentityHashMap<>();
++
++    public static void pulse$startHandoffs() {
++        pulse$grouping = dev.pulsemc.pulse.ConfigManager.groupNetworkHandoffs;
++    }
++
++    public static void pulse$endHandoffs() {
++        pulse$grouping = false;
++        pulse$dispatchHandoffs();
++    }
++
++    private static void pulse$dispatchHandoffs() {
++        if (PULSE_HANDOFFS.isEmpty() || !io.papermc.paper.util.MCUtil.isMainThread()) {
++            return;
++        }
++        for (final java.util.Map.Entry<io.netty.channel.EventLoop, java.util.ArrayList<Runnable>> entry : PULSE_HANDOFFS.entrySet()) {
++            final java.util.ArrayList<Runnable> tasks = entry.getValue();
++            entry.getKey().execute(() -> {
++                for (int i = 0, len = tasks.size(); i < len; ++i) {
++                    try {
++                        tasks.get(i).run();
++                    } catch (final Throwable throwable) {
++                        LOGGER.warn("Failed to send a batch of packets", throwable);
++                    }
++                }
++            });
++        }
++        PULSE_HANDOFFS.clear();
++    }
++
++    private void pulse$handOff(final Runnable task) {
++        if (io.papermc.paper.util.MCUtil.isMainThread()) {
++            if (pulse$grouping && this.packetListener instanceof net.minecraft.server.network.ServerGamePacketListenerImpl) {
++                PULSE_HANDOFFS.computeIfAbsent(this.channel.eventLoop(), loop -> new java.util.ArrayList<>()).add(task);
++                return;
++            }
++            pulse$dispatchHandoffs();
++        }
++        this.channel.eventLoop().execute(task);
++    }
++    // Pulse end - Group network handoffs
++
+     // Pulse start - Shared broadcast frames
+     // Event loop only. Copies this viewer's already encoded frames into one buffer and writes it where the frame
+     // encoder would have (so encryption still applies).
+@@ -651,7 +699,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+             }
+         // Pulse end - Main thread network outbox
+         } else {
+-            this.channel.eventLoop().execute(() -> this.doSendPacket(packet, sendListener, flush));
++            this.pulse$handOff(() -> this.doSendPacket(packet, sendListener, flush)); // Pulse - Group network handoffs
+             if (!flush) this.pulse$unflushed = true; // Pulse - Tracker and connection looks on turn
+         }
+     }
+@@ -705,7 +753,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         if (this.channel.eventLoop().inEventLoop()) {
+             this.channel.flush();
+         } else {
+-            this.channel.eventLoop().execute(() -> this.channel.flush());
++            this.pulse$handOff(() -> this.channel.flush()); // Pulse - Group network handoffs
+         }
+     }
+ 
+@@ -852,6 +900,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+ 
+         if (this.isConnected()) {
+             if (io.papermc.paper.util.MCUtil.isMainThread()) this.pulse$drainOutbox(true); // Pulse - Main thread network outbox
++            pulse$dispatchHandoffs(); // Pulse - Group network handoffs
+             this.channel.close(); // We can't wait as this may be called from an event loop.
+             this.disconnectionDetails = disconnectionDetails;
+         }
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 89dedf3a2efd196bfd1eb4a11f7af0be7a965052..9bd5ad4c6a9b6d92b4be05b5978f19596f05a9b9 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1926,7 +1926,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             dev.pulsemc.pulse.ParallelPlayers.tick(this.playerList.getPlayers());
+         }
+         // Pulse end - Parallel player ticks
+-        this.tickConnection();
++        // Pulse start - Group network handoffs
++        net.minecraft.network.Connection.pulse$startHandoffs();
++        try {
++            this.tickConnection();
++        } finally {
++            net.minecraft.network.Connection.pulse$endHandoffs();
++        }
++        // Pulse end - Group network handoffs
+         profilerFiller.popPush("players");
+         this.playerList.tick();
+         profilerFiller.popPush("debugSubscribers");
