@@ -607,7 +607,7 @@ index c2f0c500aeeb67e01c51ee223361801a1daeb18d..921059096ff86880e2491376086f7dbf
          if (packet == null || this.processedDisconnect) return;
  
 diff --git a/net/minecraft/server/players/PlayerList.java b/net/minecraft/server/players/PlayerList.java
-index 04a829f02ebf0f74ee81a75b725d7cf3f77bcb22..ca34de94f432daad8943ec2ba0c3767775cffd95 100644
+index 04a829f02ebf0f74ee81a75b725d7cf3f77bcb22..01023a81ed088c41d32bd548b8d1353788889c32 100644
 --- a/net/minecraft/server/players/PlayerList.java
 +++ b/net/minecraft/server/players/PlayerList.java
 @@ -976,6 +976,10 @@ public abstract class PlayerList {
@@ -621,12 +621,15 @@ index 04a829f02ebf0f74ee81a75b725d7cf3f77bcb22..ca34de94f432daad8943ec2ba0c37677
                      final ServerPlayer[] raw = nearby.getRawDataUnchecked();
                      final org.bukkit.entity.Entity exceptBukkit = except == null ? null : except.getBukkitEntity();
                      int sent = 0;
-@@ -987,6 +991,13 @@ public abstract class PlayerList {
+@@ -987,6 +991,16 @@ public abstract class PlayerList {
                          final double d = x - serverPlayer.getX(), d1 = y - serverPlayer.getY(), d2 = z - serverPlayer.getZ();
                          if (d * d + d1 * d1 + d2 * d2 < radiusSq
                              && (exceptBukkit == null || serverPlayer.getBukkitEntity().canSee(exceptBukkit))) {
 +                            if (shared != null) { // Pulse - Shared broadcast frames
-+                                final int slot = net.minecraft.server.level.ChunkMap.pulse$slotOf(serverPlayer);
++                                int slot = serverPlayer.pulse$trackerSlot; // reset to -1 when released, so >= 0 is owned
++                                if (slot < 0) {
++                                    slot = net.minecraft.server.level.ChunkMap.pulse$slotOf(serverPlayer);
++                                }
 +                                if ((slot >>> 6) < shared.length) {
 +                                    shared[slot >>> 6] |= 1L << slot;
 +                                    continue;
@@ -635,7 +638,7 @@ index 04a829f02ebf0f74ee81a75b725d7cf3f77bcb22..ca34de94f432daad8943ec2ba0c37677
                              if (fastSound) {
                                  sent += serverPlayer.connection.pulse$broadcastSend(packet, aggregateMetrics);
                              } else {
-@@ -994,6 +1005,7 @@ public abstract class PlayerList {
+@@ -994,6 +1008,7 @@ public abstract class PlayerList {
                              }
                          }
                      }
