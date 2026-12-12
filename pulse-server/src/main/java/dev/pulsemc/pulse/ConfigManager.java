@@ -138,6 +138,7 @@ public class ConfigManager {
     public static boolean parallelListCheck = true;
     public static boolean trackerSlotScan = true;
     public static boolean mediumGroupSlotScan = true;
+    public static boolean inlineSmallTrackerScans = true;
     public static boolean boundViewerGroups = true;
     public static boolean reusePairingAttributes = true;
     public static int trackerThreads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
@@ -534,6 +535,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             boundViewerGroups = new Setting<>(config, "performance.tracker.bound-viewer-groups", true)
+                    .validateType(Boolean.class)
+                    .get();
+            inlineSmallTrackerScans = new Setting<>(config, "performance.tracker.inline-small-scans", true)
                     .validateType(Boolean.class)
                     .get();
             mediumGroupSlotScan = new Setting<>(config, "performance.tracker.medium-group-slot-scan", true)
@@ -1059,6 +1063,8 @@ public class ConfigManager {
                 slot-scan: true
                 # Also use slot-scan for groups of 32 to 63 nearby viewers.
                 medium-group-slot-scan: true
+                # Avoid worker scheduling for small slot scans (up to 32,768 potential entity/viewer pairs).
+                inline-small-scans: true
                 # Use group bounds to skip individual distance checks when every viewer is in or out of range.
                 bound-viewer-groups: true
                 # Reuse the list of attributes sent to new viewers while reading fresh values for each packet.
