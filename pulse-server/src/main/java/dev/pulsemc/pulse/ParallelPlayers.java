@@ -48,13 +48,6 @@ public final class ParallelPlayers {
     private static int poolSize;
 
     private ParallelPlayers() {}
-    static final java.util.concurrent.ConcurrentHashMap<String, LongAdder> WHY = new java.util.concurrent.ConcurrentHashMap<>();
-    public static boolean no(String why, net.minecraft.world.entity.Entity e) {
-        ServerPlayer p = (ServerPlayer) e;
-        why += (p.isHurt() ? " hurt" : "") + (p.hurtTime > 0 ? " hurtTime" : "") + (p.onGround() ? "" : " air") + (p.getDeltaMovement().horizontalDistanceSqr() > 0 ? " moving" : "") + (p.getDeltaMovement().y > 0 ? " up" : "")
-            + (p.getHealth() != p.lastHealthDebug() ? " health" : "") + (p.getFoodData().pulse$isSteady(p) ? "" : " food") + ((p.tickCount + p.getId()) % 20 == 0 ? " stats" : "");
-        WHY.computeIfAbsent(why, k -> new LongAdder()).increment(); return false;
-    }
 
     /** True on a thread that is ticking players in parallel right now. */
     public static boolean active() {
@@ -80,7 +73,6 @@ public final class ParallelPlayers {
         final long quiet = QUIET.sumThenReset();
         final double share = total == 0L ? 0.0 : (double) quiet / total;
         total = 0L;
-        WHY.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue().sum(), a.getValue().sum())).limit(14).forEach(e -> System.out.println("WHY " + e.getValue().sum() + " " + e.getKey())); WHY.clear();
         return share;
     }
 
