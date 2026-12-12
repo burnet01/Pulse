@@ -265,7 +265,7 @@ public final class HostBench extends JavaPlugin {
         double ms = 0, ticks = 0; boolean full = true; int most = 0; // real players may join meanwhile, they just add load
         for (String l : Files.readAllLines(Path.of("plugins", "PulseBench", "results.csv"))) {
             String[] f = l.split(","); if (!f[1].equals(label)) continue;
-            say(f[6] + " ms avg | p50 " + f[7] + " p95 " + f[8] + " p99 " + f[9] + " max " + f[10] + " | tps " + f[11] + " | players " + f[2] + " entities " + f[3] + " chunks " + f[4]);
+            say(f[6] + " ms avg | min " + (f.length > 12 ? f[12] : "?") + " p50 " + f[7] + " p95 " + f[8] + " p99 " + f[9] + " max " + f[10] + " | tps " + f[11] + " | players " + f[2] + " entities " + f[3] + " chunks " + f[4]);
             ticks += Double.parseDouble(f[5]); ms += Double.parseDouble(f[5]) * Double.parseDouble(f[6]); int on = Integer.parseInt(f[2]); full &= on >= count; most = Math.max(most, on);
         }
         say(String.format(Locale.ROOT, "%s %s players=%d avg_mspt=%.2f", full && ticks > 0 ? "RESULT" : "INVALID", label, most, ms / ticks));

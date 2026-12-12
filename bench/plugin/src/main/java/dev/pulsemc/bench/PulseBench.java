@@ -39,7 +39,7 @@ public final class PulseBench extends JavaPlugin implements Listener {
             Path p = getDataFolder().toPath(); Files.createDirectories(p);
             boolean fresh = !Files.exists(p.resolve("results.csv"));
             csv = new PrintWriter(new FileWriter(p.resolve("results.csv").toFile(), true), true);
-            if (fresh) csv.println("time,label,players,entities,chunks,ticks,avg_ms,p50,p95,p99,max,tps");
+            if (fresh) csv.println("time,label,players,entities,chunks,ticks,avg_ms,p50,p95,p99,max,tps,min");
         } catch (IOException e) { throw new RuntimeException(e); }
         // Report MSPT every 30s (restarted on each label so samples align with the measured window)
         reportTask = Bukkit.getScheduler().runTaskTimer(this, this::report, 600, 600);
@@ -60,9 +60,9 @@ public final class PulseBench extends JavaPlugin implements Listener {
         long secs = Math.max(1, (System.currentTimeMillis() - windowStart) / 1000);
         int entities = 0, chunks = 0;
         for (World w : Bukkit.getWorlds()) { entities += w.getEntityCount(); chunks += w.getChunkCount(); }
-        String line = String.format(Locale.ROOT, "%d,%s,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f",
+        String line = String.format(Locale.ROOT, "%d,%s,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.3f",
                 System.currentTimeMillis() / 1000, label, Bukkit.getOnlinePlayers().size(), entities, chunks, count,
-                sum / count, pct(s, .5), pct(s, .95), pct(s, .99), s[s.length - 1], Math.min(20.0, count / (double) secs));
+                sum / count, pct(s, .5), pct(s, .95), pct(s, .99), s[s.length - 1], Math.min(20.0, count / (double) secs), s[0]);
         csv.println(line);
         getLogger().info("[bench] " + line);
         try { // share of player ticks that ran on several threads
