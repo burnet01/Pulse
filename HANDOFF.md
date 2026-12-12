@@ -11,7 +11,7 @@
 AFK bots send a status packet once a second and keep their view fixed. The active split keeps
 the factions benchmark's 10% PvP share. Use AC power, simulation distance 6 and JFR.
 
-### Host campaign p98 to p110 (2026-12-12)
+### Host campaign p98 to p114 (2026-12-12)
 
 Same setup as p94 to p97 below. From p104 on, HostBench splits a run: 60 s without a profiler (`<label>`), then 60 s with
 JFR (`<label>-jfr`). Only the first half counts. Starting and stopping JFR freezes the server for 50 to 90 ms.
@@ -24,13 +24,21 @@ JFR (`<label>-jfr`). Only the first half counts. Starting and stopping JFR freez
 | p107 | 0.47 | 0.35 | 0.28 to 0.30 | 0.83 to 0.95 | 0125 spread heavy turns, 0126 async level.dat writes |
 | p109 | 0.62 | 0.43, 0.39 | 0.31 to 0.40 | 0.94 to 0.95, 1.1 to 1.6 | 0127 queue spawned mobs, 0128 spread chunk saves (the machine was busier: min 0.18) |
 | **p110** | 0.52 | **0.33** | 0.28 to 0.29 | **0.81 to 0.91** | 0129 split joins |
+| p111 | 0.49 | 0.36, **0.33** | 0.30 to 0.34 | **0.76 to 0.87** | 0130 one lightning roll per tick, 0131 viewer scan in halves |
+| p113 | 0.55 | 0.37, 0.36 | 0.34 to 0.36 | 0.74 to 0.95 | 0131 viewer scan in quarters, chunk loader on tick%4==3 |
+| **p114** | 0.68 | 0.43, **0.33** | 0.31 to 0.38 | **0.71 to 0.88** | 0132 recount mobs for new arrivals, 0133 frozen mobs burn in daylight (bug fixes) |
+
+**Target (average 0.32, p99 0.65): average about reached (0.33), p99 not.** Best warm p99 is 0.71 in a single 30 s window (p114c).
+Part of what is left is not the server: the bench's own commands and reports (about 1 ms, "scheduler") and spark ("end", 1.4 ms).
+p113 (quarters) lowered p95 a little against p111 (halves), but p99 is within the noise.
+
 Minimum tick: 0.08 to 0.12 ms. Runs differ by about 20% because the node is shared; on a busy machine even the minimum rises.
 
 **2,000 bots at one spot** (p108, `hostbench run c2000 2000 60 crowd`): 19.4 ms average, p50 17.5, p95 32.3, p99 53.2, max 229,
 20 TPS, no kicks, 0 wrong positions of 3,992,324 pairs, 5,676 pairs untracked (not looked into). It needs `max-players` above 2000.
 
-**How the ticks are laid out while ticks rest** (`Turns.canRest()`, up to 128 players): tracker on even ticks, chunk loader on
-tick%4==0, spawning on tick%4==3, queued mobs, chunk saves and activation checks on tick%4==1, full player ticks on ticks
+**How the ticks are laid out while ticks rest** (`Turns.canRest()`, up to 128 players): tracker on even ticks (a quarter
+of the entities looks at its viewers in each pass), chunk loader and spawning on tick%4==3, queued mobs, chunk saves and activation checks on tick%4==1, full player ticks on ticks
 1, 5, ... 29 of 40, mob recount on tick 33 of 40. New periodic work should take a free slot instead of everybody's tick.
 
 **Finding rare slow ticks.** JFR cannot show them: a tick of 1 ms holds one sample. A build with timers around every section
@@ -46,6 +54,22 @@ got blocked meanwhile; a chunk's first autosave after a mass join can come a few
 **Joins** (`hostbench joins <label> <times> <stay s>`: one bot joins again and again): the longest tick around a join went from
 3.2 ms (p109) to 2.8 ms (p110), median of 25. What is left is mostly code that has not run for seconds: about 1,000 nearby player
 list entries per player (`NearbyPlayers.addPlayer`, a third of it), the console line and the tracker.
+
+**Thunderstorms** switched off all batching of spawning, about 190 us in every tick (p110n). 0130 rolls once per tick for all chunks.
+Not yet run with `weather thunder` on purpose, and lightning rates were only reasoned about, not counted.
+
+**Mob caps were exceeded** (found at p113: 220 monsters against a cap of 35, 40 squids against 5, 169 of the monsters phantoms):
+the counts per player are reused for 40 ticks, so a player who just joined or teleported had none (0132), and frozen mobs never
+caught fire in the sun (0133, `ai-mode: frozen` only). After both, mobs fell from 457 to 282 and stayed there over repeated runs.
+Runs before p114 had more mobs than they should; that hardly changes the averages, because resting mobs cost next to nothing.
+Not checked yet: `paper playermobcaps` on p114 while bots are online.
+
+**"Untracked" pairs:** all that were logged are 48 to 54 blocks apart. The bots never send their view
+distance, so the server assumes 2, sends 3 chunks and tracks up to 48 blocks for them, although spigot.yml says 64: correct behavior,
+not a bug. The 5,676 pairs of the 2,000 bot run probably have the same cause, but their distances were not logged.
+
+**Before production:** a 24 to 48 h run with mob AI on and real players, gameplay compared with Purpur (farms, redstone, villagers,
+portals, carts, menus, fresh terrain), killing the server during a save, the real plugin list (login plugins with split joins).
 
 **Not tested:** gameplay beyond the bots (menus, carts, teleports, farms) apart from the owner's play testing on dallas-node.
 
