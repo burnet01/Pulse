@@ -43,6 +43,11 @@ public final class Turns {
         return ConfigManager.restTicks && ConfigManager.groupTurns && playerGroups == 1;
     }
 
+    /** Whether {@link #canRest()} holds and all entities are in the same group. */
+    public static boolean entitiesTogether() {
+        return entityGroups == 1 && canRest();
+    }
+
     /** In how many groups a list of chunks is worked through within the interval. */
     public static int chunkGroups(final int chunks, final int interval) {
         return ConfigManager.groupTurns ? Math.min(interval, 1 + chunks / CHUNKS) : interval;

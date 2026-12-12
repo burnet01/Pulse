@@ -189,6 +189,11 @@ public class PulseBuffer implements NetworkBuffer {
         queuePacketToNetty(packet, sendListener);
     }
 
+    /** Whether a flush would have something to send. */
+    public boolean hasWork() {
+        return bufferedCount.get() != 0 || !blockQueue.isEmpty() || listener.connection.pulse$hasOutbox();
+    }
+
     /**
      * Sends all packets accumulated in the buffer to the client.
      */

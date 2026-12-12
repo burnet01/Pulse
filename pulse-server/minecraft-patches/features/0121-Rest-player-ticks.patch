@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 04:18:19 -0600
+Subject: [PATCH] Rest player ticks
+
+Standing and walking players whose last tick only advanced timers skip every second connection and player tick. The
+timers catch up in the next tick, or right away when something reads them (attack strength). Queued packets, damage,
+new entity data, a menu or an inventory change bring the tick back.
+Tracker passes on which no entity is due for a look at its viewers go straight to the entities that are awake. The
+tracker looks at viewers every 8 ticks instead of 5 unless the entity itself moved.
+
+Config: performance.rest-ticks, performance.tracker.change-interval, performance.tracker.update-interval
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index ce86d242fe8c9a3f2d499bde443ef2ff1181d401..837af653a068fae21cd982259f4078fb57fbe300 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -766,6 +766,13 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     private static int currTick; // Paper - Buffer joins to world
+     private static int tickSecond; // Purpur - Max joins per second
+     public void tick() {
++        // Pulse start - Rest player ticks
++        if ((net.minecraft.server.MinecraftServer.currentTick & 1) != 0 && this.pendingActions.isEmpty()
++            && this.packetListener instanceof net.minecraft.server.network.ServerGamePacketListenerImpl game && game.pulse$tryRest()) {
++            if (this.tickCount++ % 20 == 0) this.tickSecond();
++            return;
++        }
++        // Pulse end - Rest player ticks
+         this.flushQueue();
+         // Paper start - Buffer joins to world
+         if (Connection.currTick != net.minecraft.server.MinecraftServer.currentTick) {
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 7d2f492ed2d3a00de9352c5d747b154b49dcc090..2d904ff1f0d55ac3d8b3ec5759804102a4a7e922 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1357,14 +1357,22 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         final Entity[] trackerEntitiesRaw = trackerEntities.getRawDataUnchecked();
+         dev.pulsemc.pulse.Turns.count(net.minecraft.server.MinecraftServer.currentTick, trackerEntities.size()); // Pulse - Group turns
+         this.pulse$prepareSlots(); // Pulse - Find tracker changes by slot
+-        final boolean pulseParallel = this.pulse$parallelScan(trackerEntitiesRaw, trackerEntities.size()); // Pulse - Parallel entity tracker scan
++        // Pulse start - Rest player ticks: when it is nobody's turn to look at viewers, go straight to what is awake
++        final int pulseNow = net.minecraft.server.MinecraftServer.currentTick;
++        final boolean pulseSend = dev.pulsemc.pulse.ConfigManager.cheapEntityChecks && dev.pulsemc.pulse.Turns.entitiesTogether()
++            && (pulseNow + 3) % dev.pulsemc.pulse.ConfigManager.trackerChangeInterval >= this.pulse$passTicks
++            && (pulseNow + 3) % dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval >= this.pulse$passTicks;
++        // Pulse end - Rest player ticks
++        final boolean pulseParallel = !pulseSend && this.pulse$parallelScan(trackerEntitiesRaw, trackerEntities.size()); // Pulse - Parallel entity tracker scan
+         final boolean pulseShared = this.pulse$prepareShared(); // Pulse - Shared broadcast frames
+         for (int i = 0, len = trackerEntities.size(); i < len; ++i) {
+             final Entity entity = trackerEntitiesRaw[i];
++            if (pulseSend && entity.pulse$sleepUntil >= pulseNow) continue; // Pulse - Rest player ticks
+             final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
+             if (tracker == null) {
+                 continue;
+             }
++            if (pulseSend && tracker.pulse$viewersSettled()) {} else // Pulse - Rest player ticks
+             if (pulseParallel && tracker.pulse$changesFound) tracker.pulse$applyChanges(); else // Pulse - Find tracker changes by slot
+             if (!pulseParallel || tracker.pulse$needsTick) // Pulse - Parallel entity tracker scan
+             ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerTrackedEntity)tracker).moonrise$tick(((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)entity).moonrise$getChunkData().nearbyPlayers);
+@@ -2390,6 +2398,16 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             return any != 0L;
+         }
+ 
++        /** Off turn, viewers only need a look after a first or forced one is missing, or when the entity went far. */
++        boolean pulse$viewersSettled() { // Pulse - Rest player ticks
++            if (this.lastChunkUpdate == -1L || this.lastTrackedChunk == null) {
++                return false;
++            }
++            final double dx = this.entity.getX() - this.pulse$lastFullX;
++            final double dz = this.entity.getZ() - this.pulse$lastFullZ;
++            return dx * dx + dz * dz < 4.0;
++        }
++
+         private int pulse$turn() { // Pulse - Group turns
+             return net.minecraft.server.MinecraftServer.currentTick + 3 + dev.pulsemc.pulse.Turns.entity(this.entity.getId());
+         }
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 495cca58306725888a8a30d34fe2ac7355d89f46..62097b986ac44b30f0fcd18553b0b62cf442238d 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -1025,7 +1025,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         this.pulse$stillFor = 0;
+         // Still over the same blocks as at the last look? Then those have not changed within a few ticks.
+         final net.minecraft.world.phys.AABB box = this.getBoundingBox();
+-        if (this.getY() != this.pulse$lightY || this.pulse$recordedMovements() > 1
++        if (this.getY() != this.pulse$lightY || this.pulse$recordedMovements() > (dev.pulsemc.pulse.ConfigManager.restTicks ? 2 : 1)
+             || Mth.floor(box.minX) != this.pulse$boxMinX || Mth.floor(box.maxX) != this.pulse$boxMaxX
+             || Mth.floor(box.minZ) != this.pulse$boxMinZ || Mth.floor(box.maxZ) != this.pulse$boxMaxZ) {
+             if (!this.pulse$touchedOnlyInertBlocks()) {
+@@ -1053,9 +1053,46 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+ 
+     /** The part of the tick that counts. Everything else is the same as in the last full tick. */
+     public final void pulse$lightBody() {
+-        ++this.pulse$skippedBodies;
+         this.computeSpeed();
+         this.pulse$skipBlockEffects(); // only inert blocks were touched
++        this.pulse$advanceTimers();
++        this.yHeadRot = this.getYRot();
++        final boolean fed = this.foodData.pulse$isIdle(this);
++        if (!fed) this.foodData.tick(this);
++        this.pulse$pickupScan();
++        // Pulse start - Rest player ticks: the next tick may be skipped if nothing wakes the player
++        if (fed && this.hurtTime <= 0 && !this.swinging && dev.pulsemc.pulse.Turns.canRest()) {
++            this.pulse$restTick = MinecraftServer.currentTick + 1;
++        }
++        // Pulse end - Rest player ticks
++    }
++
++    // Pulse start - Rest player ticks
++    // A player for whom the last tick was a light one skips every second tick. Its timers are advanced with the next tick,
++    // or as soon as somebody asks for them (attacks).
++    private boolean pulse$owesTick;
++
++    public final boolean pulse$tryRest() {
++        if (this.pulse$restTick != MinecraftServer.currentTick || (MinecraftServer.currentTick & 1) == 0
++            || this.containerMenu != this.inventoryMenu || this.getInventory().getTimesChanged() != this.pulse$lightInventory || !this.valid) {
++            return false;
++        }
++        this.pulse$payTick();
++        this.pulse$owesTick = true;
++        return true;
++    }
++
++    @Override
++    public final void pulse$payTick() {
++        if (this.pulse$owesTick) {
++            this.pulse$owesTick = false;
++            this.pulse$advanceTimers();
++        }
++    }
++    // Pulse end - Rest player ticks
++
++    private void pulse$advanceTimers() {
++        ++this.pulse$skippedBodies;
+         this.pulse$lightMotion();
+         ++this.attackStrengthTicker;
+         ++this.itemSwapTicker;
+@@ -1066,9 +1103,6 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         if (this.boardingCooldown > 0) --this.boardingCooldown;
+         if (this.lastHurtByPlayerMemoryTime > 0) --this.lastHurtByPlayerMemoryTime;
+         if (this.swinging) this.updateSwingTime();
+-        this.yHeadRot = this.getYRot();
+-        if (!this.foodData.pulse$isIdle(this)) this.foodData.tick(this);
+-        this.pulse$pickupScan();
+         ++this.pulse$playTime;
+         ++this.pulse$sinceDeath;
+         ++this.pulse$sinceRest;
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index bba5e0100babcc88baca9e0aed4654e137f12725..75de7f35f6b9d8d4fd5e155ea261e7a97a18d84a 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -438,7 +438,21 @@ public class ServerGamePacketListenerImpl
+         // Pulse end - connect PulseBuffer
+     }
+ 
++    // Pulse start - Rest player ticks
++    /** Whether this tick can be skipped: nothing pending and the player itself has nothing to do. Still sends what is queued. */
++    public final boolean pulse$tryRest() {
++        if (this.ackBlockChangesUpTo > -1 || this.clientIsFloating || this.processedDisconnect || this.waitingForSwitchToConfig || this.waitingForRespawn
++            || this.pulse$worldBodyTick == MinecraftServer.currentTick || this.pulseBuffer == null || !this.player.pulse$tryRest()) {
++            return false;
++        }
++        this.tickCount++;
++        if (this.pulseBuffer.hasWork()) this.pulseBuffer.flush();
++        return true;
++    }
++    // Pulse end - Rest player ticks
++
+     private void pulse$tickPlayerBody() {
++        this.player.pulse$payTick(); // Pulse - Rest player ticks
+         this.resetPosition();
+         this.player.xo = this.player.getX();
+         this.player.yo = this.player.getY();
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index 819ac6010439447cb12acb30e702acbfcef427f2..73e01aba066d345b493beb9c4c8c9f7fd285ddd2 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -387,8 +387,11 @@ public abstract class Entity implements SyncedDataHolder, DebugValueSource, Name
+     // fire, mounted or leashed, new entity data, a new viewer) wakes it; it also wakes by itself for its next regular check.
+     public int pulse$sleepUntil = Integer.MIN_VALUE;
+ 
++    protected int pulse$restTick = Integer.MIN_VALUE; // Pulse - Rest player ticks: the tick this player may skip
++
+     public final void pulse$wake() {
+         this.pulse$sleepUntil = Integer.MIN_VALUE;
++        this.pulse$restTick = Integer.MIN_VALUE; // Pulse - Rest player ticks
+     }
+ 
+     /** Advances the timers of a tick that was slept through. */
+diff --git a/net/minecraft/world/entity/LivingEntity.java b/net/minecraft/world/entity/LivingEntity.java
+index 25dfb0ff649104de9790e8bbf1ce768070d9c7f0..12cc732d09c96e055d738d47483dd0ac318364a0 100644
+--- a/net/minecraft/world/entity/LivingEntity.java
++++ b/net/minecraft/world/entity/LivingEntity.java
+@@ -4386,7 +4386,7 @@ public abstract class LivingEntity extends Entity implements Attackable, Waypoin
+     @Override
+     public void setYHeadRot(float rotation) {
+         this.yHeadRot = rotation;
+-        this.pulse$wake(); // Pulse - Sleeping entities
++        this.pulse$sleepUntil = Integer.MIN_VALUE; // Pulse - Sleeping entities
+     }
+ 
+     @Override
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index 6baf6a8b1799502936dd8256979eb4c502fb574e..c2511bdca2759887bd51b1bb421d0de9e389cf86 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -2041,21 +2041,29 @@ public abstract class Player extends Avatar implements ContainerUser {
+         return (float)(1.0 / this.getAttributeValue(Attributes.ATTACK_SPEED) * 20.0);
+     }
+ 
++    /** Advances the timers of a tick that was put off, before somebody looks at them. */
++    public void pulse$payTick() { // Pulse - Rest player ticks
++    }
++
+     public boolean cannotAttackWithItem(ItemStack stack, int adjustTicks) {
++        this.pulse$payTick(); // Pulse - Rest player ticks
+         float orDefault = stack.getOrDefault(DataComponents.MINIMUM_ATTACK_CHARGE, 0.0F);
+         float f = (this.attackStrengthTicker + adjustTicks) / this.getCurrentItemAttackStrengthDelay();
+         return orDefault > 0.0F && f < orDefault;
+     }
+ 
+     public float getAttackStrengthScale(float adjustTicks) {
++        this.pulse$payTick(); // Pulse - Rest player ticks
+         return Mth.clamp((this.attackStrengthTicker + adjustTicks) / this.getCurrentItemAttackStrengthDelay(), 0.0F, 1.0F);
+     }
+ 
+     public float getItemSwapScale(float adjustTicks) {
++        this.pulse$payTick(); // Pulse - Rest player ticks
+         return Mth.clamp((this.itemSwapTicker + adjustTicks) / this.getCurrentItemAttackStrengthDelay(), 0.0F, 1.0F);
+     }
+ 
+     public void resetAttackStrengthTicker() {
++        this.pulse$payTick(); // Pulse - Rest player ticks
+         this.attackStrengthTicker = 0;
+         this.itemSwapTicker = 0;
+     }
+@@ -2088,6 +2096,7 @@ public abstract class Player extends Avatar implements ContainerUser {
+     // Paper end - Force update attributes.
+ 
+     public void resetOnlyAttackStrengthTicker() {
++        this.pulse$payTick(); // Pulse - Rest player ticks
+         this.attackStrengthTicker = 0;
+     }
+ 

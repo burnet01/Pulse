@@ -120,7 +120,7 @@ public class ConfigManager {
     public static int[] spawnerValues = {-1, -1, -1, -1, -1, -1};
     public static int spawnerGeneration;
     public static int farTrackDistance = 32;
-    public static int trackerChangeInterval = 5;
+    public static int trackerChangeInterval = 8;
     public static int farTrackInterval = 3;
     public static int crowdTrackInterval = 1;
     public static int crowdTrackViewers = 128;
@@ -130,7 +130,7 @@ public class ConfigManager {
     public static boolean ambientSleep = true;
 
     // Performance - Entity tracker
-    public static int trackerUpdateInterval = 5;
+    public static int trackerUpdateInterval = 8;
     public static boolean narrowTrackerViewers = false;
     public static boolean skipUnusedNearbyList = true;
     public static boolean sharePlayerTickets = true;
@@ -356,7 +356,7 @@ public class ConfigManager {
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Despawn check interval must be >= 1! Provided: %s")
                     .get();
-            trackerChangeInterval = new Setting<>(config, "performance.tracker.change-interval", 5)
+            trackerChangeInterval = new Setting<>(config, "performance.tracker.change-interval", 8)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Tracker change interval must be >= 1! Provided: %s")
                     .get();
@@ -551,7 +551,7 @@ public class ConfigManager {
                     .get();
 
             // Performance - Entity tracker
-            trackerUpdateInterval = new Setting<>(config, "performance.tracker.update-interval", 5)
+            trackerUpdateInterval = new Setting<>(config, "performance.tracker.update-interval", 8)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1, "Tracker update interval must be >= 1! Provided: %s")
                     .get();
@@ -908,7 +908,8 @@ public class ConfigManager {
               # With fewer than 128 players online: look for changes to send to players every 2nd tick (players and most entities
               # send their movement every 2nd or 3rd tick anyway), move chunk loading along every 4th tick unless many chunks
               # are waiting, and skip the preparation of mob spawning on ticks without spawns. Velocity of players (knockback,
-              # launch pads) is never held back. Needs group-turns.
+              # launch pads) is never held back. Players that only stand or walk advance their timers every 2nd tick; damage or
+              # any change of state brings the tick back. Needs group-turns.
               rest-ticks: true
             
               # Dynamic activation of brain (Pufferfish-style).
@@ -1124,7 +1125,7 @@ public class ConfigManager {
                 # Re-check every nearby player for an entity at least this often, even if nothing moved.
                 # Entity movement (>2 blocks) and players entering/leaving the area always trigger a full check.
                 # 1 = vanilla (every tick).
-                update-interval: 5
+                update-interval: 8
                 # Don't maintain the 33 chunk radius nearby-player list, which nothing uses. Makes walking across chunk
                 # borders cheaper and saves memory. Applies to players who join after a change.
                 skip-unused-nearby-list: true
@@ -1146,7 +1147,7 @@ public class ConfigManager {
                 narrow-nearby-viewers: false
                 # When players move between chunks nearby (but the entity itself barely moved), re-check who can see
                 # the entity on a staggered tick at most this many ticks later instead of immediately. 1 = vanilla.
-                change-interval: 5
+                change-interval: 8
                 # Players farther than this many blocks from a viewer send that viewer only every Nth movement update
                 # (with an exact position resync), cutting crowd packet volume roughly by N. Close range is untouched.
                 far-player-distance: 32
