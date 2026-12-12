@@ -157,13 +157,13 @@ public class ConfigManager {
      */
     // Advancements on/off. Read before datapacks load (they load before the rest of this config), see
     // peekAdvancementsEnabled().
-    public static boolean advancementsEnabled = true;
+    public static boolean advancementsEnabled = false;
     public static boolean sotwBossbar = true;
 
     public static boolean peekAdvancementsEnabled() {
         try {
             if (FILE.exists()) {
-                advancementsEnabled = YamlConfiguration.loadConfiguration(FILE).getBoolean("advancements.enabled", true);
+                advancementsEnabled = YamlConfiguration.loadConfiguration(FILE).getBoolean("advancements.enabled", false);
             }
         } catch (Throwable ignored) {
         }
@@ -178,7 +178,7 @@ public class ConfigManager {
             YamlConfiguration config = YamlConfiguration.loadConfiguration(FILE);
 
 
-            boolean pulseAdvancements = new Setting<>(config, "advancements.enabled", true)
+            boolean pulseAdvancements = new Setting<>(config, "advancements.enabled", false)
                     .validateType(Boolean.class)
                     .get();
             if (pulseAdvancements != advancementsEnabled) {
@@ -769,8 +769,8 @@ public class ConfigManager {
               # awarded, no toasts or advancement packets are sent, and player advancement files are neither read nor
               # written (existing progress is kept on disk, so turning this back on restores it).
               # Note: recipe-book unlocks come from advancements too, so recipes no longer auto-unlock (crafting
-              # itself still works). Requires a restart.
-              enabled: true
+              # itself still works). Set to true to bring advancements back. Requires a restart.
+              enabled: false
             
             # Packet batching (core Pulse feature)
             batching:

@@ -375,3 +375,21 @@ Paper patch "Aggressive performance defaults" changes these defaults:
 - armor stands don't tick
 - Alternate Current redstone
 - no moving into unloaded chunks
+
+## Host runs on the stock startup command (p78-p80, 2026-12-11)
+
+Host: Ryzen 5 5600G, shared with other tenants (machine 60%+ busy during runs), Pulse as plain `server.jar` with the
+panel's own flags, bots on the same machine (cpus 4,5,10,11), 1000 bots at one spot, 20 TPS, 0 wrong positions.
+
+| Build | Change | Crowd mspt | Join window (avg, TPS) | Everyone quits |
+|---|---|---|---|---|
+| p76 (old launcher, own flags) | - | 28.5-35.8 | - | one tick of 2.0-2.7 s |
+| p78 | 0099 Spread mass disconnects | 24.8 (30.1 with a PlayerMoveEvent listener) | 54.6 ms, 14.9 TPS | 11-13 s, longest tick 65-96 ms |
+| p80 | 0100 Spread mass joins, batched usercache saves, advancements off by default | 22.5 (1001 players) | 35.6 ms, 20.0 TPS | longest tick 51 ms |
+
+- One run each, and other tenants add noise: differences of a few ms in crowd mspt are not proven. Join/quit gains are.
+- p80 with 60 idle players (61 online): 2.0-2.4 ms median, about a minute after boot. Empty server: 0.09 ms.
+- `advancements.enabled` now defaults to false. A pulse.yml that already says true keeps it on.
+- Left in the p80 crowd profile: movement packets ~27%, player ticks ~23%, tracker ~13%, spawning ~10%. GC 338 ms per minute.
+- `parallel-world-ticking` splits by world, so it does not help a crowd in a single world.
+- Not tested yet: p79/p80 on the laptop, and p80 with the move listener.

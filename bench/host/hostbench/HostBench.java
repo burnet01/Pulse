@@ -42,11 +42,11 @@ public final class HostBench extends JavaPlugin {
         Thread t = new Thread(() -> {
             try {
                 int count = Integer.parseInt(a[2]), seconds = Integer.parseInt(a[3]);
-                if (a[0].equals("run")) run(a[1], count, seconds);
+                if (a[0].equals("run")) run(a[1], count, seconds, a.length > 4 ? a[4] : "crowd");
                 else {
                     for (int i = 1; i <= Integer.parseInt(a[4]); i++) for (String mode : new String[]{"off", "on"}) {
                         command("movelistener " + mode); Thread.sleep(1000);
-                        run(a[1] + "-listener-" + mode + i, count, seconds);
+                        run(a[1] + "-listener-" + mode + i, count, seconds, "crowd");
                         Thread.sleep(15_000);
                     }
                     command("movelistener off");
@@ -66,7 +66,7 @@ public final class HostBench extends JavaPlugin {
         return new long[]{total, Long.parseLong(f[4]) + Long.parseLong(f[5]), Long.parseLong(s[11]) + Long.parseLong(s[12])};
     }
 
-    private void run(String label, int count, int seconds) throws Exception {
+    private void run(String label, int count, int seconds, String mode) throws Exception {
         Path log = DIR.resolve(label + "-bots.log");
         int joinTimeout = count / 50 + 150;
         // Quits are spread over several ticks. Fresh player files put the crowd back at spawn for every run.
@@ -79,7 +79,7 @@ public final class HostBench extends JavaPlugin {
         List<String> cmd = new ArrayList<>();
         if (Files.isExecutable(Path.of("/usr/bin/taskset"))) cmd.addAll(List.of("/usr/bin/taskset", "-c", "4,5,10,11"));
         cmd.addAll(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx700m", "-XX:+UseParallelGC", "-Dverify=true", "-Dreaders=4",
-            "-cp", "bench/bots.jar", "PulseBots", "127.0.0.1", "" + Bukkit.getPort(), "774", "bench/packets.json", "" + count, "50", "crowd", "" + (seconds + 35), "bot", "" + joinTimeout));
+            "-cp", "bench/bots.jar", "PulseBots", "127.0.0.1", "" + Bukkit.getPort(), "774", "bench/packets.json", "" + count, "50", mode, "" + (seconds + 35), "bot", "" + joinTimeout));
         bots = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         long deadline = System.currentTimeMillis() + (joinTimeout + 30) * 1000L;
         while (!Files.readString(log).contains("online=" + count + " ")) {

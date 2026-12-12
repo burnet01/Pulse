@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Fri, 11 Dec 2026 23:32:03 -0600
+Subject: [PATCH] Spread mass joins
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 75b5b602becf5cd1a94490904fd1abec0e347b4d..60060e94e73fe6bde705a268464f9e0356030aee 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1087,6 +1087,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         try {
+             io.papermc.paper.util.MCUtil.ASYNC_EXECUTOR.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS); // Paper
+         } catch (java.lang.InterruptedException ignored) {} // Paper
++        if (this.services().nameToIdCache() instanceof net.minecraft.server.players.CachedUserNameToIdResolver cache) cache.pulse$finishSaves(); // Pulse - Batch user cache saves
+         if (org.spigotmc.SpigotConfig.saveUserCacheOnStopOnly) {
+             LOGGER.info("Saving usercache.json");
+             this.services().nameToIdCache().save(false); // Paper - Perf: Async GameProfileCache saving
+diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+index a3645322be006d5501fa7fb8944509a9c6b58e32..7f6e514e336d76e6d456c0d802e4dc8ac6603df8 100644
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -191,6 +191,32 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+         this.finishCurrentTask(JoinWorldTask.TYPE);
+         this.connection.setupOutboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(this.server.registryAccess())));
+ 
++        // Pulse start - Spread mass joins
++        // The client shows its loading screen and the channel does not read until the game listener is installed, so
++        // entering the world can wait for a later tick. All join checks run then, against the players online then.
++        if (!this.server.getConnection().pulse$mayJoin()) {
++            this.pulse$waitingSince = System.nanoTime();
++            this.pulse$waitingToJoin = true;
++            return;
++        }
++        this.pulse$enterWorld();
++    }
++
++    private static final long PULSE_MAX_JOIN_WAIT = java.util.concurrent.TimeUnit.SECONDS.toNanos(15L); // connections time out after 30
++    private boolean pulse$waitingToJoin;
++    private long pulse$waitingSince;
++
++    private void pulse$enterWorld() {
++        final long start = System.nanoTime();
++        try {
++            this.pulse$placeInWorld();
++        } finally {
++            this.server.getConnection().pulse$joined(System.nanoTime() - start);
++        }
++    }
++
++    private void pulse$placeInWorld() {
++        // Pulse end - Spread mass joins
+         try {
+             PlayerList playerList = this.server.getPlayerList();
+             if (playerList.getPlayer(this.gameProfile.id()) != null) {
+@@ -213,6 +239,19 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+ 
+     @Override
+     public void tick() {
++        // Pulse start - Spread mass joins
++        if (this.pulse$waitingToJoin) {
++            if (this.server.getConnection().pulse$mayJoin() || System.nanoTime() - this.pulse$waitingSince > PULSE_MAX_JOIN_WAIT) {
++                this.pulse$waitingToJoin = false;
++                if (this.connection.isConnected()) {
++                    this.pulse$enterWorld();
++                }
++            } else if (this.prepareSpawnTask != null) {
++                this.prepareSpawnTask.keepAlive(); // keeps the spawn chunks loaded; nothing reads keep alive answers yet
++            }
++            return;
++        }
++        // Pulse end - Spread mass joins
+         this.keepConnectionAlive();
+         ConfigurationTask configurationTask = this.currentTask;
+         if (configurationTask != null) {
+diff --git a/net/minecraft/server/network/ServerConnectionListener.java b/net/minecraft/server/network/ServerConnectionListener.java
+index 71f720ca87d652025365a84730452bbd2f00e904..930ab4257b488ecffeb8962086547a54f96ec58f 100644
+--- a/net/minecraft/server/network/ServerConnectionListener.java
++++ b/net/minecraft/server/network/ServerConnectionListener.java
+@@ -216,7 +216,35 @@ public class ServerConnectionListener {
+     private int pulse$quitFloor; // quits per tick needed to finish the current wave within 400 ticks
+     // Pulse end - Spread mass disconnects
+ 
++    // Pulse start - Spread mass joins
++    private int pulse$waitingJoins; // players held back since the budget was last reset
++    private int pulse$joinFloor = 1; // joins per tick needed to let the current wave in within 200 ticks
++    private int pulse$joins;
++    private long pulse$joinTime;
++
++    /** Whether one more player may enter the world in this tick. */
++    public boolean pulse$mayJoin() {
++        final long budget = dev.pulsemc.pulse.ConfigManager.joinBudgetMillis * 1_000_000L;
++        if (budget <= 0L || this.pulse$joinTime < budget || this.pulse$joins < this.pulse$joinFloor) {
++            return true;
++        }
++        ++this.pulse$waitingJoins;
++        return false;
++    }
++
++    public void pulse$joined(final long nanos) {
++        this.pulse$joinTime += nanos;
++        ++this.pulse$joins;
++    }
++    // Pulse end - Spread mass joins
++
+     public void tick() {
++        // Pulse start - Spread mass joins
++        this.pulse$joinFloor = this.pulse$waitingJoins == 0 ? 1 : Math.max(this.pulse$joinFloor, (this.pulse$waitingJoins + 199) / 200);
++        this.pulse$waitingJoins = 0;
++        this.pulse$joins = 0;
++        this.pulse$joinTime = 0L;
++        // Pulse end - Spread mass joins
+         synchronized (this.connections) {
+             // Pulse start - Spread mass disconnects
+             // A quit saves the player and removes them from everyone else. When a proxy or network drops a thousand
+diff --git a/net/minecraft/server/players/CachedUserNameToIdResolver.java b/net/minecraft/server/players/CachedUserNameToIdResolver.java
+index 6d3f496881492ac67465746984d6ef8302750305..03d1db6a86b86a0acef0a82285090bb7f39ad1d2 100644
+--- a/net/minecraft/server/players/CachedUserNameToIdResolver.java
++++ b/net/minecraft/server/players/CachedUserNameToIdResolver.java
+@@ -98,10 +98,35 @@ public class CachedUserNameToIdResolver implements UserNameToIdResolver {
+         Date time = instance.getTime();
+         CachedUserNameToIdResolver.GameProfileInfo gameProfileInfo = new CachedUserNameToIdResolver.GameProfileInfo(nameAndId, time);
+         this.safeAdd(gameProfileInfo);
+-        if (!org.spigotmc.SpigotConfig.saveUserCacheOnStopOnly) this.save(true); // Spigot - skip saving if disabled // Paper - Perf: Async GameProfileCache saving
++        if (!org.spigotmc.SpigotConfig.saveUserCacheOnStopOnly) this.pulse$saveSoon(); // Pulse - Batch user cache saves // Spigot - skip saving if disabled // Paper - Perf: Async GameProfileCache saving
+         return gameProfileInfo;
+     }
+ 
++    // Pulse start - Batch user cache saves
++    // Every join used to write the whole cache (up to 1000 entries) to JSON on the main thread. Changes within five
++    // seconds now share one save on a background thread; stopping the server saves what is left.
++    private final java.util.concurrent.atomic.AtomicBoolean pulse$savePending = new java.util.concurrent.atomic.AtomicBoolean();
++    private final Object pulse$saveLock = new Object();
++
++    private void pulse$saveSoon() {
++        if (!dev.pulsemc.pulse.ConfigManager.batchUserCacheSaves) {
++            this.save(true);
++        } else if (this.pulse$savePending.compareAndSet(false, true)) {
++            java.util.concurrent.CompletableFuture.delayedExecutor(5L, java.util.concurrent.TimeUnit.SECONDS, io.papermc.paper.util.MCUtil::scheduleAsyncTask).execute(() -> {
++                if (this.pulse$savePending.compareAndSet(true, false)) {
++                    this.save(false);
++                }
++            });
++        }
++    }
++
++    public void pulse$finishSaves() {
++        if (this.pulse$savePending.compareAndSet(true, false)) {
++            this.save(false);
++        }
++    }
++    // Pulse end - Batch user cache saves
++
+     private long getNextOperation() {
+         return this.operationCount.incrementAndGet();
+     }
+@@ -153,7 +178,7 @@ public class CachedUserNameToIdResolver implements UserNameToIdResolver {
+         }
+ 
+         if (flag && !org.spigotmc.SpigotConfig.saveUserCacheOnStopOnly) { // Spigot - skip saving if disabled
+-            this.save(true); // Paper - Perf: Async GameProfileCache saving
++            this.pulse$saveSoon(); // Pulse - Batch user cache saves // Paper - Perf: Async GameProfileCache saving
+         }
+ 
+         return optional;
+@@ -222,10 +247,12 @@ public class CachedUserNameToIdResolver implements UserNameToIdResolver {
+         String string = this.gson.toJson((JsonElement)jsonArray);
+ 
+         Runnable save = () -> { // Paper - Perf: Async GameProfileCache saving
++        synchronized (this.pulse$saveLock) { // Pulse - Batch user cache saves
+         try (Writer writer = Files.newWriter(this.file, StandardCharsets.UTF_8)) {
+             writer.write(string);
+         } catch (IOException var9) {
+         }
++        } // Pulse - Batch user cache saves
+         // Paper start - Perf: Async GameProfileCache saving
+         };
+         if (asyncSave) {
