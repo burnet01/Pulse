@@ -1,5 +1,7 @@
 import java.io.*;
 import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -116,11 +118,13 @@ public class PulseBots {
         ticker.scheduleAtFixedRate(() -> System.out.printf("[bots] online=%d failed=%d kicked=%d in=%.1fMB/s%n",
                 online.get(), failed.get(), kicked.get(), bytesIn.getAndSet(0) / 5e6), 5, 5, TimeUnit.SECONDS);
 
+        Reader[] readers = new Reader[Integer.getInteger("readers", 6)];
+        for (int i = 0; i < readers.length; i++) { readers[i] = new Reader(i); readers[i].start(); }
         long start = System.nanoTime();
         for (int i = 0; i < count; i++) {
             Bot b = new Bot(prefix + i, i);
             bots.add(b);
-            Thread.ofVirtual().start(b::run);
+            readers[i % readers.length].add(b);
             long target = start + (long) ((i + 1) / perSec * 1e9);
             long wait = target - System.nanoTime();
             if (wait > 0) Thread.sleep(wait / 1_000_000, (int) (wait % 1_000_000));
@@ -157,34 +161,55 @@ public class PulseBots {
         System.exit(0);
     }
 
+    /**
+     * Reads for a share of the bots. One blocking reader per bot topped out around 40 MB/s in total, less than a 1000
+     * player crowd sends: the backlog grew in the sockets, keepalives were answered too late, and the server timed
+     * everyone out. Here a few threads each read large pieces from whichever sockets have data and parse in place.
+     */
+    static final class Reader extends Thread {
+        final Selector selector; final ConcurrentLinkedQueue<Bot> joining = new ConcurrentLinkedQueue<>();
+        byte[] buf = new byte[1 << 20]; ByteBuffer view = ByteBuffer.wrap(buf);
+        Reader(int i) throws IOException { super("bot reader " + i); setDaemon(true); selector = Selector.open(); }
+        void add(Bot b) { joining.add(b); selector.wakeup(); }
+
+        @Override public void run() {
+            while (true) {
+                try {
+                    selector.select();
+                    for (Bot b; (b = joining.poll()) != null;) {
+                        try { b.connect(); b.ch.register(selector, SelectionKey.OP_READ, b); } catch (Throwable t) { b.fail(t); }
+                    }
+                    for (Iterator<SelectionKey> it = selector.selectedKeys().iterator(); it.hasNext();) {
+                        SelectionKey key = it.next(); it.remove();
+                        Bot b = (Bot) key.attachment();
+                        try { read(b); } catch (Throwable t) { b.fail(t); }
+                        if (b.closed) key.cancel();
+                    }
+                } catch (Throwable t) { t.printStackTrace(); }
+            }
+        }
+
+        void read(Bot b) throws IOException {
+            int have = b.carry.length;
+            if (have > buf.length / 2) { buf = new byte[have * 2]; view = ByteBuffer.wrap(buf); }
+            System.arraycopy(b.carry, 0, buf, 0, have);
+            view.clear().position(have);
+            int n = b.ch.read(view);
+            if (n < 0) throw new EOFException();
+            bytesIn.addAndGet(n);
+            int end = have + n, from = b.parse(buf, 0, end);
+            b.carry = from == end ? Bot.NONE : Arrays.copyOfRange(buf, from, end);
+        }
+    }
+
     static final class Bot {
+        static final byte[] NONE = new byte[0];
+        SocketChannel ch; byte[] carry = NONE; int skip; // rest of a packet nobody needs, dropped as it arrives
         final String name; final int index; final Random rnd;
-        Socket sock; InputStream in; OutputStream out;
-        final byte[] buf = new byte[1 << 16]; int pos, lim; // own read buffer: no per-packet allocation or locking
+        ByteArrayOutputStream out = new ByteArrayOutputStream(512);
         final Map<Integer, double[]> seen = new ConcurrentHashMap<>(); // verify: last known position per entity
         boolean gotLogin;
 
-        int u8() throws IOException {
-            if (pos == lim) { lim = in.read(buf, 0, buf.length); pos = 0; if (lim <= 0) { lim = 0; throw new EOFException(); } }
-            return buf[pos++] & 0xFF;
-        }
-        int varInt() throws IOException {
-            int v = 0, s = 0, b;
-            do { b = u8(); v |= (b & 0x7F) << s; s += 7; if (s > 35) throw new IOException("varint too big"); } while ((b & 0x80) != 0);
-            return v;
-        }
-        void skip(int n) throws IOException {
-            while (n > lim - pos) { n -= lim - pos; pos = lim; u8(); n--; }
-            pos += n;
-        }
-        byte[] take(int n) throws IOException {
-            byte[] d = new byte[n]; int o = 0;
-            while (o < n) {
-                if (pos == lim) { d[o++] = (byte) u8(); continue; }
-                int c = Math.min(n - o, lim - pos); System.arraycopy(buf, pos, d, o, c); pos += c; o += c;
-            }
-            return d;
-        }
         static int size(int v) { int n = 1; while ((v & ~0x7F) != 0) { n++; v >>>= 7; } return n; }
         int threshold = -1; volatile String state = "login"; volatile boolean closed;
         double x, y, z; volatile boolean spawned;
@@ -194,54 +219,55 @@ public class PulseBots {
 
         Bot(String name, int index) { this.name = name; this.index = index; this.rnd = new Random(index * 31L + 7); }
 
-        void run() {
-            try {
-                sock = new Socket();
-                sock.setTcpNoDelay(true);
-                sock.connect(new InetSocketAddress(host, port), 10000);
-                in = sock.getInputStream();
-                out = new BufferedOutputStream(sock.getOutputStream(), 4096);
-                Buf hs = new Buf(); hs.varInt(protocol).str(host).u16(port).varInt(2);
-                send(id("handshake", "serverbound", "intention"), hs);
-                Buf hello = new Buf(); hello.str(name);
-                UUID u = UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
-                hello.i64(u.getMostSignificantBits()).i64(u.getLeastSignificantBits());
-                send(id("login", "serverbound", "hello"), hello);
-                flush();
-                while (!closed) readPacket();
-            } catch (Throwable t) {
-                if (!closed) { if (!spawned) failed.incrementAndGet(); close("io " + t.getClass().getSimpleName() + ": " + t.getMessage()); }
-            }
+        void connect() throws IOException {
+            ch = SocketChannel.open();
+            ch.setOption(StandardSocketOptions.TCP_NODELAY, true);
+            ch.connect(new InetSocketAddress(host, port));
+            ch.configureBlocking(false);
+            Buf hs = new Buf(); hs.varInt(protocol).str(host).u16(port).varInt(2);
+            send(id("handshake", "serverbound", "intention"), hs);
+            Buf hello = new Buf(); hello.str(name);
+            UUID u = UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
+            hello.i64(u.getMostSignificantBits()).i64(u.getLeastSignificantBits());
+            send(id("login", "serverbound", "hello"), hello);
+            flush();
         }
 
-        void readPacket() throws IOException {
-            int len = varInt();
-            received += len;
-            if ((++packets & 1023) == 0) { bytesIn.addAndGet(received); received = 0; }
-            if (threshold >= 0) {
-                int dataLen = varInt();
-                len -= size(dataLen);
-                if (dataLen != 0) {
-                    // All packets the bots need are below the threshold, except login (verify mode wants the entity id).
-                    if (!VERIFY || gotLogin || !state.equals("play")) { skip(len); return; }
-                    Inflater inf = new Inflater(); inf.setInput(take(len)); byte[] d = new byte[dataLen];
-                    try { int o = 0; while (o < dataLen) o += inf.inflate(d, o, dataLen - o); } catch (DataFormatException e) { throw new IOException(e); } finally { inf.end(); }
-                    DataInputStream p = new DataInputStream(new ByteArrayInputStream(d));
-                    if (readVarInt(p) == LOGIN) { gotLogin = true; byEntity.put(p.readInt(), this); }
-                    return;
-                }
-            }
-            if (inPlay) {
-                int pid = varInt();
-                len -= size(pid);
-                if (!wanted[pid]) { skip(len); return; }
-                handle(pid, new DataInputStream(new ByteArrayInputStream(take(len))));
-            } else {
-                DataInputStream p = new DataInputStream(new ByteArrayInputStream(take(len)));
-                handle(readVarInt(p), p);
-            }
+        void fail(Throwable t) {
+            if (!closed) { if (!spawned) failed.incrementAndGet(); close("io " + t.getClass().getSimpleName() + ": " + t.getMessage()); }
         }
-        long received; int packets; boolean inPlay;
+
+        /** Handles every complete packet in b[from, end) and returns where the first incomplete one starts. */
+        int parse(byte[] b, int from, int end) throws IOException {
+            while (!closed) {
+                if (skip > 0) { int n = Math.min(skip, end - from); from += n; skip -= n; if (skip > 0) return end; }
+                int p = from, len = 0, s = 0, c;
+                do { if (p == end) return from; c = b[p++]; len |= (c & 0x7F) << s; s += 7; } while (c < 0);
+                int stop = p + len;
+                if (threshold >= 0) {
+                    int dataLen = 0; s = 0;
+                    do { if (p == end) return from; c = b[p++]; dataLen |= (c & 0x7F) << s; s += 7; } while (c < 0);
+                    if (dataLen != 0) {
+                        // All packets the bots need are below the threshold, except login (verify mode wants the entity id).
+                        if (!VERIFY || gotLogin || !inPlay) { skip = stop - p; from = p; continue; }
+                        if (stop > end) return from;
+                        Inflater inf = new Inflater(); inf.setInput(b, p, stop - p); byte[] d = new byte[dataLen];
+                        try { int o = 0; while (o < dataLen) o += inf.inflate(d, o, dataLen - o); } catch (DataFormatException e) { throw new IOException(e); } finally { inf.end(); }
+                        DataInputStream in = new DataInputStream(new ByteArrayInputStream(d));
+                        if (readVarInt(in) == LOGIN) { gotLogin = true; byEntity.put(in.readInt(), this); }
+                        from = stop; continue;
+                    }
+                }
+                int pid = 0; s = 0;
+                do { if (p == end) return from; c = b[p++]; pid |= (c & 0x7F) << s; s += 7; } while (c < 0);
+                if (inPlay && !wanted[pid]) { skip = stop - p; from = p; continue; }
+                if (stop > end) return from;
+                handle(pid, new DataInputStream(new ByteArrayInputStream(b, p, stop - p)));
+                from = stop;
+            }
+            return end;
+        }
+        boolean inPlay;
 
         void handle(int pid, DataInputStream p) throws IOException {
             switch (state) {
@@ -402,14 +428,18 @@ public class PulseBots {
             out.write(frame.bytes());
         }
 
-        synchronized void flush() throws IOException { if (!closed) out.flush(); }
+        synchronized void flush() throws IOException {
+            if (closed || out.size() == 0) return;
+            ByteBuffer b = ByteBuffer.wrap(out.toByteArray()); out.reset();
+            while (b.hasRemaining()) if (ch.write(b) == 0) Thread.onSpinWait();
+        }
 
         void close(String reason) {
             if (closed) return;
             closed = true;
             if (spawned) online.decrementAndGet();
             if (reason != null) { kicked.incrementAndGet(); kickReasons.computeIfAbsent(reason.length() > 80 ? reason.substring(0, 80) : reason, k -> new AtomicInteger()).incrementAndGet(); }
-            try { if (sock != null) sock.close(); } catch (IOException ignored) {}
+            try { if (ch != null) ch.close(); } catch (IOException ignored) {}
         }
     }
 
