@@ -51,6 +51,7 @@ public class ConfigManager {
     public static boolean skipVerticalPlayerAreaUpdates = true;
     public static boolean shortCircuitSpawnDistance = true;
     public static boolean directStationaryContacts = true;
+    public static boolean shortMovementContacts = true;
     public static boolean localSpawnPlayerDistance = true;
     public static boolean staggerIdleMobGoals = true;
 
@@ -300,6 +301,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             skipVerticalPlayerAreaUpdates = new Setting<>(config, "performance.entities.skip-vertical-player-area-updates", true)
+                    .validateType(Boolean.class)
+                    .get();
+            shortMovementContacts = new Setting<>(config, "performance.entities.short-movement-contacts", true)
                     .validateType(Boolean.class)
                     .get();
             directStationaryContacts = new Setting<>(config, "performance.entities.direct-stationary-contacts", true)
@@ -914,6 +918,8 @@ public class ConfigManager {
                 short-circuit-spawn-distance: true
                 # Visit stationary block contacts in the same order without allocating a block iterator.
                 direct-stationary-contacts: true
+                # Visit contacts once when a movement keeps every hitbox corner in its original block.
+                short-movement-contacts: true
                 # Skip alternate checks for new ordinary goals on resting, targetless mobs.
                 # Running goals, target acquisition, navigation and physics keep their usual cadence.
                 stagger-idle-mob-goals: true
