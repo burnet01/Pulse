@@ -22,6 +22,35 @@ public final class Turns {
         return ConfigManager.groupTurns ? id % playerGroups : id;
     }
 
+    // Pulse - Spread heavy turns. The rare but heavy turns (every 40 ticks or more) would make one tick many times as long
+    // as the others if everybody took them together. While ticks rest, ticks 1, 5, 9, ... of every 40 have the least to do:
+    // the tracker runs on even ticks, the chunk loader on 0, 4, 8, ... and spawning on 3, 7, 11, ...
+
+    /** Offset that puts a player's full tick (multiples of 40) on its turn: eight groups on quiet ticks, or all 40 ticks in crowds. */
+    public static int fullTick(final int turn) {
+        return canRest() ? 39 - 4 * (turn & 7) : turn % 40;
+    }
+
+    /** The same for something an entity does every 80 ticks. */
+    public static int rareTurn(final int id) {
+        return ConfigManager.groupTurns ? 79 - 4 * (id % 20) : id;
+    }
+
+    /** The clock for spawning turns (multiples of 4 and 20). */
+    public static long spawnClock(final long gameTime) {
+        return canRest() ? net.minecraft.server.MinecraftServer.currentTick + 1L : gameTime;
+    }
+
+    /** The clock for recounting mobs: on tick 33 of every 40, which is nobody else's. */
+    public static long spawnStateClock(final long gameTime) {
+        return canRest() ? net.minecraft.server.MinecraftServer.currentTick + 7L : gameTime;
+    }
+
+    /** In how many groups all chunks get their random ticks within the interval: small ones, as each chunk stands for many ticks at once. */
+    public static int randomTickGroups(final int chunks, final int interval) {
+        return ConfigManager.groupTurns ? Math.min(interval, 1 + chunks / 64) : interval;
+    }
+
     /** Tick offset of any other entity. */
     public static int entity(final int id) {
         return ConfigManager.groupTurns ? id % entityGroups : id;
