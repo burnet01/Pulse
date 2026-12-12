@@ -155,7 +155,7 @@ public class ConfigManager {
     public static int spawnStateInterval = 20;
     public static int spawnChunkInterval = 4;
     public static boolean spawnBackoff = true;
-    public static int randomTickBatch = 20;
+    public static int randomTickBatch = 40;
 
     // Compatibility
     public static boolean emulateEvents = true;
@@ -626,7 +626,7 @@ public class ConfigManager {
             spawnBackoff = new Setting<>(config, "performance.spawning.back-off", true)
                     .validateType(Boolean.class)
                     .get();
-            randomTickBatch = new Setting<>(config, "performance.chunks.random-tick-batch", 20)
+            randomTickBatch = new Setting<>(config, "performance.chunks.random-tick-batch", 40)
                     .validateType(Integer.class)
                     .validate(val -> val >= 1 && val <= 40, "Random tick batch must be 1 to 40! Provided: %s")
                     .get();
@@ -907,7 +907,7 @@ public class ConfigManager {
               group-turns: true
               # With fewer than 128 players online: look for changes to send to players every 2nd tick (players and most entities
               # send their movement every 2nd or 3rd tick anyway), move chunk loading along every 4th tick unless many chunks
-              # are waiting, and skip the preparation of mob spawning on ticks without spawns. Velocity of players (knockback,
+              # are waiting, and skip the preparation of mob spawning on ticks without spawns and most of the tick of unloaded worlds. Velocity of players (knockback,
               # launch pads) is never held back. Players that only stand or walk advance their timers every 2nd tick; damage or
               # any change of state brings the tick back. Needs group-turns.
               rest-ticks: true
@@ -934,7 +934,7 @@ public class ConfigManager {
                 random-tick-range: 4
                 # Give a chunk the random ticks of this many ticks at once instead of a few every tick. Growth rates stay the
                 # same on average. 1 = vanilla.
-                random-tick-batch: 20
+                random-tick-batch: 40
                 # Leaves left without logs decay over time. false = leaves never decay (common on factions servers).
                 leaf-decay: true
 

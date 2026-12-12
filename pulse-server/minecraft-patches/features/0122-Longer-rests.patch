@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 04:54:34 -0600
+Subject: [PATCH] Longer rests
+
+A tick on which the tracker rests only sends the velocity of players that were hit, instead of running the whole
+tracker. Viewers of sleeping entities are looked at every other turn. Minecarts at rest on a rail sleep for the whole
+second and are woken by changes to the rail. Worlds without players and loaded chunks only advance time, weather and
+border on three of four ticks. Random ticks come in batches of 40 ticks.
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 2d904ff1f0d55ac3d8b3ec5759804102a4a7e922..d36dfc925dd56b7206150e0d72f175cdd8da718e 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1330,17 +1330,22 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     private boolean pulse$restTracker() {
+         final int now = net.minecraft.server.MinecraftServer.currentTick;
+         final int elapsed = now - this.pulse$lastPass;
+-        if ((now & 1) != 0 && elapsed == 1 && dev.pulsemc.pulse.Turns.canRest() && !dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()) {
+-            boolean rest = true;
++        if ((now & 1) != 0 && elapsed == 1 && dev.pulsemc.pulse.Turns.canRest()) {
++            // Pulse start - Longer rests: knockback and launches have to reach the player right away, but nothing else does
++            boolean sent = false;
+             for (final ServerPlayer player : this.level.players()) {
+-                if (player.hurtMarked) { // knockback and launches have to reach the player right away
+-                    rest = false;
+-                    break;
++                final TrackedEntity tracker = player.hurtMarked ? player.moonrise$getTrackedEntity() : null;
++                if (tracker != null) {
++                    tracker.serverEntity.pulse$sendVelocity();
++                    sent = true;
+                 }
+             }
+-            if (rest) {
+-                return true;
++            if (sent) {
++                this.pulse$frames.seal(this.level);
++                this.pulse$farFrames.seal(this.level);
+             }
++            return true;
++            // Pulse end - Longer rests
+         }
+         this.pulse$lastPass = now;
+         this.pulse$passTicks = elapsed == 2 ? 2 : 1;
+@@ -1348,9 +1353,19 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+     // Pulse end - Rest ticks
+ 
++    private boolean pulse$hubUsed; // Pulse - Hub mode
++
+     private void newTrackerTick() {
++        // Pulse start - Hub mode: once more after the last area is gone, so that nobody stays in a hub
++        final boolean pulseHub = dev.pulsemc.pulse.api.hub.PulseHub.isInUse();
++        if (pulseHub) {
++            this.pulse$refreshHub();
++        } else if (this.pulse$hubUsed) {
++            for (final ServerPlayer player : this.level.players()) player.pulse$inHub = false;
++        }
++        this.pulse$hubUsed = pulseHub;
++        // Pulse end - Hub mode
+         if (this.pulse$restTracker()) return; // Pulse - Rest ticks
+-        if (dev.pulsemc.pulse.api.hub.PulseHub.isEnabled()) this.pulse$refreshHub(); // Pulse - Hub mode
+         final ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup entityLookup = (ca.spottedleaf.moonrise.patches.chunk_system.level.entity.server.ServerEntityLookup)((ca.spottedleaf.moonrise.patches.chunk_system.level.ChunkSystemServerLevel)this.level).moonrise$getEntityLookup();;
+ 
+         final ca.spottedleaf.moonrise.common.list.ReferenceList<net.minecraft.world.entity.Entity> trackerEntities = entityLookup.trackerEntities;
+@@ -1363,11 +1378,17 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             && (pulseNow + 3) % dev.pulsemc.pulse.ConfigManager.trackerChangeInterval >= this.pulse$passTicks
+             && (pulseNow + 3) % dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval >= this.pulse$passTicks;
+         // Pulse end - Rest player ticks
++        // Pulse start - Longer rests: look at the viewers of sleeping entities every other turn
++        this.pulse$skipSleepers = !pulseSend && dev.pulsemc.pulse.Turns.entitiesTogether()
++            && dev.pulsemc.pulse.ConfigManager.trackerChangeInterval == dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval
++            && ((pulseNow + 3) / dev.pulsemc.pulse.ConfigManager.trackerUpdateInterval & 1) == 0;
++        final boolean pulseSkip = pulseSend || this.pulse$skipSleepers;
++        // Pulse end - Longer rests
+         final boolean pulseParallel = !pulseSend && this.pulse$parallelScan(trackerEntitiesRaw, trackerEntities.size()); // Pulse - Parallel entity tracker scan
+         final boolean pulseShared = this.pulse$prepareShared(); // Pulse - Shared broadcast frames
+         for (int i = 0, len = trackerEntities.size(); i < len; ++i) {
+             final Entity entity = trackerEntitiesRaw[i];
+-            if (pulseSend && entity.pulse$sleepUntil >= pulseNow) continue; // Pulse - Rest player ticks
++            if (pulseSkip && entity.pulse$sleepUntil >= pulseNow) continue; // Pulse - Rest player ticks
+             final ChunkMap.TrackedEntity tracker = ((ca.spottedleaf.moonrise.patches.entity_tracker.EntityTrackerEntity)entity).moonrise$getTrackedEntity();
+             if (tracker == null) {
+                 continue;
+@@ -1608,9 +1629,12 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     private static dev.pulsemc.pulse.TickBatch pulse$trackerBatch; // Pulse - Join completed tick slices
+ 
+     // Pulse start - Inline small tracker scans
++    private boolean pulse$skipSleepers; // Pulse - Longer rests
++
+     private void pulse$scanRange(final Entity[] entities, final int from, final int to) {
+         for (int i = from; i < to; ++i) {
+             final Entity entity = entities[i];
++            if (this.pulse$skipSleepers && entity.pulse$sleepUntil >= net.minecraft.server.MinecraftServer.currentTick) continue; // Pulse - Longer rests
+             final TrackedEntity tracker = entity.moonrise$getTrackedEntity();
+             if (tracker != null) {
+                 try {
+diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
+index 8dc41ce5801512f4cbd4f9e39311148456f55585..916552720ed9cc7e50bfb901af4726a21ab1e349 100644
+--- a/net/minecraft/server/level/ServerEntity.java
++++ b/net/minecraft/server/level/ServerEntity.java
+@@ -277,6 +277,10 @@ public class ServerEntity {
+         }
+ 
+         this.tickCount += ticks;
++        this.pulse$sendVelocity(); // Pulse - Longer rests
++    }
++
++    void pulse$sendVelocity() { // Pulse - Longer rests
+         if (this.entity.hurtMarked) {
+             // CraftBukkit start - Create PlayerVelocity event
+             boolean cancelled = false;
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index d93a23a1bb49f5035343baf7b572874a49ab273a..176f0c582a2d35e3d6d1196cbab61f5401676199 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -772,6 +772,18 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+     }
+ 
+     public void tick(BooleanSupplier hasTimeLeft) {
++        // Pulse start - Longer rests
++        // A world without players and loaded chunks only has its time and border to tick; look at the rest every 4th tick.
++        if ((MinecraftServer.currentTick & 3) != 0 && dev.pulsemc.pulse.ConfigManager.restTicks && this.players.isEmpty() && this.blockEvents.isEmpty()
++            && this.moonrise$getChunkTaskScheduler().chunkHolderManager.size() == 0) {
++            if (this.tickRateManager().runsNormally()) {
++                this.getWorldBorder().tick();
++                this.advanceWeatherCycle();
++                this.tickTime();
++            }
++            return;
++        }
++        // Pulse end - Longer rests
+         ProfilerFiller profilerFiller = Profiler.get();
+         this.handlingTick = true;
+         TickRateManager tickRateManager = this.tickRateManager();
+diff --git a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+index f7282d2532ce77c837fc63da79d6c86758950d67..a3fb7e778d16b4b7cdca471737693445f5df46e5 100644
+--- a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
++++ b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+@@ -306,10 +306,10 @@ public abstract class AbstractMinecart extends VehicleEntity {
+             && this.getHurtTime() <= 0 && this.getDamage() <= 0.0F) {
+             final BlockPos at = this.blockPosition();
+             if (this.level().getBlockState(at) == this.pulse$restAt && this.level().getBlockState(at.below()) == this.pulse$restBelow) {
+-                // Pulse start - Sleeping entities: look at the rail every fourth tick
++                // Pulse start - Sleeping entities: look at the ground every fourth tick; changes of a rail wake the cart
+                 if (dev.pulsemc.pulse.ConfigManager.sleepingEntities && (this.getClass() == Minecart.class || this.getClass() == MinecartChest.class)
+                     && (this.moonrise$getTrackedEntity() == null || this.moonrise$getTrackedEntity().pulse$isUpToDate())) {
+-                    final int ticks = Math.min(3 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 4), this.pulse$restTicks); // Pulse - Group turns
++                    final int ticks = this.onRails ? this.pulse$restTicks : Math.min(3 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 4), this.pulse$restTicks); // Pulse - Group turns
+                     this.pulse$sleepUntil = net.minecraft.server.MinecraftServer.currentTick + ticks;
+                     this.pulse$restTicks -= ticks;
+                 }
+@@ -321,6 +321,16 @@ public abstract class AbstractMinecart extends VehicleEntity {
+         return false;
+     }
+ 
++    /** Called when a rail is placed, removed or changes its state. */
++    public static void pulse$railChanged(final Level level, final BlockPos pos) { // Pulse - Longer rests
++        if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, pos)) {
++            return;
++        }
++        for (final AbstractMinecart cart : level.getEntitiesOfClass(AbstractMinecart.class, new net.minecraft.world.phys.AABB(pos).inflate(1.5))) {
++            cart.pulse$wake();
++        }
++    }
++
+     private void pulse$planRest(final double x, final double y, final double z, final float yaw, final Vec3 motion) {
+         if (!dev.pulsemc.pulse.ConfigManager.restingMinecarts || this.isNewBehavior || this instanceof MinecartFurnace || !this.onRails && !this.onGround()
+             || Math.abs(this.getX() - x) > 1.0E-4 || Math.abs(this.getY() - y) > 1.0E-4 || Math.abs(this.getZ() - z) > 1.0E-4 || this.getYRot() != yaw
+diff --git a/net/minecraft/world/level/chunk/LevelChunk.java b/net/minecraft/world/level/chunk/LevelChunk.java
+index e7ffaad9315f67a5352cc8bd1a8a187b29f71738..8b8b1e88308273012de4505f9b87d161f29f255a 100644
+--- a/net/minecraft/world/level/chunk/LevelChunk.java
++++ b/net/minecraft/world/level/chunk/LevelChunk.java
+@@ -396,6 +396,11 @@ public class LevelChunk extends ChunkAccess implements DebugValueSource, ca.spot
+                 return null;
+             } else {
+                 Block block = state.getBlock();
++                // Pulse start - Longer rests: carts sleeping on a rail don't look at it themselves
++                if ((block instanceof BaseRailBlock || blockState.getBlock() instanceof BaseRailBlock) && this.level instanceof ServerLevel && dev.pulsemc.pulse.ConfigManager.sleepingEntities) {
++                    net.minecraft.world.entity.vehicle.minecart.AbstractMinecart.pulse$railChanged(this.level, pos);
++                }
++                // Pulse end - Longer rests
+                 this.heightmaps.get(Heightmap.Types.MOTION_BLOCKING).update(i, y, i2, state);
+                 this.heightmaps.get(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES).update(i, y, i2, state);
+                 this.heightmaps.get(Heightmap.Types.OCEAN_FLOOR).update(i, y, i2, state);

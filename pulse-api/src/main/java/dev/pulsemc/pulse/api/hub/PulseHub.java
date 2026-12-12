@@ -68,6 +68,11 @@ public final class PulseHub {
         enabled = value;
     }
 
+    /** Whether hub mode is on and there is any hub area. */
+    public static boolean isInUse() {
+        return enabled && maxVisiblePlayers > 0 && !(CONFIG_AREAS.isEmpty() && AREAS.isEmpty());
+    }
+
     /** Whether the position is inside any hub area. */
     public static boolean isInHub(@NotNull final String world, final double x, final double z) {
         if (!enabled || maxVisiblePlayers <= 0) {
