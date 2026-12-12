@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 02:16:50 -0600
+Subject: [PATCH] Avoid duplicate short movement contacts
+
+Block effects took 2.35% of p88 main thread samples in player AI alone. Avoid the visited set and duplicate traversal when all corners stay in the same cells. Toggle performance.entities.short-movement-contacts.
+
+diff --git a/net/minecraft/world/level/BlockGetter.java b/net/minecraft/world/level/BlockGetter.java
+index c8afc245b1a95e43ada428e9cd89811fd25f4ce0..fb94522aa2ed54cd4fc7d5e01d44a6997889272c 100644
+--- a/net/minecraft/world/level/BlockGetter.java
++++ b/net/minecraft/world/level/BlockGetter.java
+@@ -238,9 +238,22 @@ public interface BlockGetter extends LevelHeightAccessor {
+ 
+             return true;
+         } else {
++            // Pulse start - Avoid duplicate short movement contacts
++            final AABB start = boundingBox.move(vec3.scale(-1.0));
++            if (dev.pulsemc.pulse.ConfigManager.shortMovementContacts
++                && pulse$sameCells(start.minX, start.maxX, boundingBox.minX, boundingBox.maxX, vec3.x)
++                && pulse$sameCells(start.minY, start.maxY, boundingBox.minY, boundingBox.maxY, vec3.y)
++                && pulse$sameCells(start.minZ, start.maxZ, boundingBox.minZ, boundingBox.maxZ, vec3.z)) {
++                // No corner crosses a block face. The final pass would only find positions visited at step zero.
++                for (BlockPos pos : BlockPos.betweenCornersInDirection(start, vec3)) {
++                    if (!visitor.visit(pos, 0)) return false;
++                }
++                return true;
++            }
+             LongSet set = new LongOpenHashSet();
+ 
+-            for (BlockPos blockPos1 : BlockPos.betweenCornersInDirection(boundingBox.move(vec3.scale(-1.0)), vec3)) {
++            for (BlockPos blockPos1 : BlockPos.betweenCornersInDirection(start, vec3)) {
++                // Pulse end - Avoid duplicate short movement contacts
+                 if (!visitor.visit(blockPos1, 0)) {
+                     return false;
+                 }
+@@ -263,6 +276,18 @@ public interface BlockGetter extends LevelHeightAccessor {
+         }
+     }
+ 
++    // Pulse start - Avoid duplicate short movement contacts
++    private static boolean pulse$sameCells(double min, double max, double endMin, double endMax, double motion) {
++        if (motion == 0.0) return true;
++        // The travel walker reconstructs a corner from the center. Leave near-boundary rounding to it.
++        final double margin = 1.0E-6;
++        final int low = Mth.floor(min);
++        final int high = Mth.floor(max);
++        return Math.min(min, endMin) > low + margin && Math.max(min, endMin) < low + 1.0 - margin
++            && Math.min(max, endMax) > high + margin && Math.max(max, endMax) < high + 1.0 - margin;
++    }
++    // Pulse end - Avoid duplicate short movement contacts
++
+     private static int addCollisionsAlongTravel(LongSet output, Vec3 travelVector, AABB boundingBox, BlockGetter.BlockStepVisitor stepVisitor) {
+         double xsize = boundingBox.getXsize();
+         double ysize = boundingBox.getYsize();

@@ -54,9 +54,19 @@ public class PulseBots {
     /** Compares where every bot believes the other bots are with where those bots really are. Run after all stopped moving. */
     static long verify(boolean print) {
         long pairs = 0, bad = 0, missing = 0; double worst = 0; int shown = 0;
+        int missingShown = 0;
         for (Bot viewer : bots) {
             if (viewer.closed) continue;
             missing += Math.max(0, online.get() - 1 - viewer.seen.size());
+            if (print && mode.equals("mixed") && missingShown < 5 && viewer.seen.size() < online.get() - 1) {
+                for (var entry : byEntity.entrySet()) {
+                    Bot target = entry.getValue();
+                    if (target == viewer || target.closed || viewer.seen.containsKey(entry.getKey())) continue;
+                    System.out.printf("[verify] %s missing %s at horizontal distance %.2f%n",
+                        viewer.name, target.name, Math.hypot(viewer.x - target.x, viewer.z - target.z));
+                    if (++missingShown == 5) break;
+                }
+            }
             for (Map.Entry<Integer, double[]> e : viewer.seen.entrySet()) {
                 Bot target = byEntity.get(e.getKey());
                 if (target == null || target.closed) continue;
