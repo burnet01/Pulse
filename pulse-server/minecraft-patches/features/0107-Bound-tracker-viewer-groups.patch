@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 02:05:02 -0600
+Subject: [PATCH] Bound tracker viewer groups
+
+Tracking took 20% of p86 mixed60 main thread samples. Bound groups of 64 slots once per tick and preserve exact checks for mixed ranges. Controlled by performance.tracker.bound-viewer-groups.
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index 0d6a826066f5f0f4cc9cffd41ec168b4611887a3..534a101d93880ed3a4f8c523b567d53f19f90fcd 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -1314,6 +1314,42 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     }
+     // Pulse end - Find tracker changes by slot
+ 
++    // Pulse start - Bound tracker viewer groups
++    private ViewerBounds[] pulse$viewerBounds = new ViewerBounds[0];
++
++    private static final class ViewerBounds {
++        long active;
++        double minX, maxX, minZ, maxZ, minRangeSq;
++
++        void include(int slot, double x, double z, double rangeSq) {
++            if (this.active == 0L) {
++                this.minX = this.maxX = x;
++                this.minZ = this.maxZ = z;
++                this.minRangeSq = rangeSq;
++            } else {
++                this.minX = Math.min(this.minX, x);
++                this.maxX = Math.max(this.maxX, x);
++                this.minZ = Math.min(this.minZ, z);
++                this.maxZ = Math.max(this.maxZ, z);
++                this.minRangeSq = Math.min(this.minRangeSq, rangeSq);
++            }
++            this.active |= 1L << slot;
++        }
++
++        boolean allNear(double x, double z, double rangeSq) {
++            final double dx = Math.max(this.maxX - x, x - this.minX);
++            final double dz = Math.max(this.maxZ - z, z - this.minZ);
++            return dx * dx + dz * dz <= Math.min(rangeSq, this.minRangeSq);
++        }
++
++        boolean allFar(double x, double z, double rangeSq) {
++            final double dx = Math.max(0.0, Math.max(this.minX - x, x - this.maxX));
++            final double dz = Math.max(0.0, Math.max(this.minZ - z, z - this.maxZ));
++            return dx * dx + dz * dz > rangeSq;
++        }
++    }
++    // Pulse end - Bound tracker viewer groups
++
+     // Copies player positions into arrays indexed by slot, so distance checks don't have to load every viewer.
+     private void pulse$prepareSlots() {
+         for (final ServerPlayer player : this.level.players()) {
+@@ -1327,8 +1363,13 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             // Pulse start - Find tracker changes by slot
+             this.pulse$slotRangeSq = new double[owners.length];
+             this.pulse$spectators = new long[owners.length >>> 6];
++            // Pulse start - Bound tracker viewer groups
++            this.pulse$viewerBounds = new ViewerBounds[owners.length >>> 6];
++            java.util.Arrays.setAll(this.pulse$viewerBounds, index -> new ViewerBounds());
++            // Pulse end - Bound tracker viewer groups
+             // Pulse end - Find tracker changes by slot
+         }
++        for (ViewerBounds bounds : this.pulse$viewerBounds) bounds.active = 0L; // Pulse - Bound tracker viewer groups
+         java.util.Arrays.fill(this.pulse$spectators, 0L); // Pulse - Find tracker changes by slot
+         java.util.Arrays.fill(this.pulse$slotX, Double.NaN); // Pulse - Find crowd sound listeners by slot: not in this world
+         for (final ServerPlayer player : this.level.players()) {
+@@ -1340,6 +1381,11 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+                 // Pulse start - Find tracker changes by slot
+                 final double range = this.getPlayerViewDistance(player) * 16;
+                 this.pulse$slotRangeSq[slot] = range * range;
++                // Pulse start - Bound tracker viewer groups
++                if (dev.pulsemc.pulse.ConfigManager.boundViewerGroups) {
++                    this.pulse$viewerBounds[slot >>> 6].include(slot, player.getX(), player.getZ(), range * range);
++                }
++                // Pulse end - Bound tracker viewer groups
+                 if (player.isSpectator()) {
+                     this.pulse$spectators[slot >>> 6] |= 1L << slot;
+                 }
+@@ -2155,15 +2201,25 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+             for (int word = 0; word < words; ++word) {
+                 long wanted = sent != null && word < sent.length && word < slotWords ? sent[word] : 0L;
+                 if (wanted != 0L) {
+-                    long near = 0L;
+-                    final int base = word << 6;
+-                    for (int i = 0; i < 64; ++i) {
+-                        final double dx = slotX[base + i] - ex;
+-                        final double dz = slotZ[base + i] - ez;
+-                        final double distanceSq = dx * dx + dz * dz;
+-                        near |= (distanceSq <= rangeSq & distanceSq <= slotRangeSq[base + i] ? 1L : 0L) << i;
++                    // Pulse start - Bound tracker viewer groups
++                    // Only the boundary groups need a distance calculation per viewer.
++                    final ViewerBounds bounds = ChunkMap.this.pulse$viewerBounds[word];
++                    if (bounds.active != 0L && bounds.allNear(ex, ez, rangeSq)) {
++                        wanted &= bounds.active;
++                    } else if (bounds.active != 0L && bounds.allFar(ex, ez, rangeSq)) {
++                        wanted = 0L;
++                    } else {
++                        long near = 0L;
++                        final int base = word << 6;
++                        for (int i = 0; i < 64; ++i) {
++                            final double dx = slotX[base + i] - ex;
++                            final double dz = slotZ[base + i] - ez;
++                            final double distanceSq = dx * dx + dz * dz;
++                            near |= (distanceSq <= rangeSq & distanceSq <= slotRangeSq[base + i] ? 1L : 0L) << i;
++                        }
++                        wanted &= near;
+                     }
+-                    wanted &= near;
++                    // Pulse end - Bound tracker viewer groups
+                     if (self >= 0) {
+                         wanted &= ~ChunkMap.this.pulse$spectators[word]; // spectators don't see players (or only their camera)
+                         if (self >>> 6 == word) {
