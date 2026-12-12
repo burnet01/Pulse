@@ -60,7 +60,8 @@ public class PulseBots {
                 double[] p = e.getValue();
                 double d = Math.sqrt((p[0] - target.x) * (p[0] - target.x) + (p[2] - target.z) * (p[2] - target.z));
                 pairs++; worst = Math.max(worst, d);
-                if (d > 0.1) { bad++; if (print && shown++ < 5) System.out.printf("[verify] %s sees %s off by %.3f%n", viewer.name, target.name, d); }
+                if (d > 0.1) { bad++; if (print && shown++ < 5) System.out.printf("[verify] %s sees %s off by %.3f: seen %.3f %.3f, really %.3f %.3f, last corrected to %.3f %.3f %.2fs ago, last step %.2fs ago%n", viewer.name, target.name, d,
+                    p[0], p[2], target.x, target.z, target.fixX, target.fixZ, (System.nanoTime() - target.fixAt) / 1e9, (System.nanoTime() - target.stepAt) / 1e9); }
             }
         }
         if (print) System.out.printf("[verify] pairs=%d wrong=%d untracked=%d worst=%.4f%n", pairs, bad, missing, worst);
@@ -294,12 +295,15 @@ public class PulseBots {
                     } else if (pid == PING) {
                         send(id("play", "serverbound", "pong"), new Buf().i32(p.readInt())); flush();
                     } else if (pid == PLAYER_POS) {
+                        synchronized (Bot.this) { // a step taken meanwhile would undo the correction
                         int tp = readVarInt(p);
                         double nx = p.readDouble(), ny = p.readDouble(), nz = p.readDouble();
                         p.readDouble(); p.readDouble(); p.readDouble(); p.readFloat(); p.readFloat();
                         int rel = p.readInt();
                         x = (rel & 1) != 0 ? x + nx : nx; y = (rel & 2) != 0 ? y + ny : ny; z = (rel & 4) != 0 ? z + nz : nz;
+                        fixX = x; fixZ = z; fixAt = System.nanoTime();
                         send(id("play", "serverbound", "accept_teleportation"), new Buf().varInt(tp));
+                        }
                         if (!spawned) {
                             spawned = true; online.incrementAndGet();
                             cx = x; cz = z;
@@ -340,8 +344,11 @@ public class PulseBots {
         static int playerTypeId = -1;
         static int playerType() { return playerTypeId; }
 
-        void tick() throws IOException {
+        double fixX, fixZ; long fixAt, stepAt; // verify: the server's last position correction, the last own step
+
+        synchronized void tick() throws IOException {
             if (!spawned || closed) return;
+            stepAt = System.nanoTime();
             ticks++;
             switch (mode) {
                 case "walk" -> {
