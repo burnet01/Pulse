@@ -393,3 +393,28 @@ panel's own flags, bots on the same machine (cpus 4,5,10,11), 1000 bots at one s
 - Left in the p80 crowd profile: movement packets ~27%, player ticks ~23%, tracker ~13%, spawning ~10%. GC 338 ms per minute.
 - `parallel-world-ticking` splits by world, so it does not help a crowd in a single world.
 - Not tested yet: p79/p80 on the laptop, and p80 with the move listener.
+
+## 0101 Parallel player ticks (p82, 2026-12-12)
+
+`performance.players.parallel-ticks.enabled` (opt-in, default false), `.threads` (0 = a third of the CPU threads, max 4).
+Ticks players of the *same* world on several threads. 0072 (`parallel-world-ticking.player-ticks`) only splits by world.
+
+- `ServerPlayer.pulse$canTickQuietly()` decides per player and tick. Only players who stand or walk on plain blocks run on
+  workers; hurt, airborne, swimming, digging, riding, potion effects, open containers, maps, tick enchantments etc. stay on main.
+- What turns up during such a tick and reaches further (damage, pickups, pose, equipment, slot changes) goes through
+  `ParallelPlayers.defer` and runs on main right after, in player order. Workers never fire events.
+- Workers are not TickThreads on purpose, so Paper's own checks throw on a mistake. The feature then logs it and turns
+  itself off until restart. This caught one race (`Entity.getInBlockState`), fixed in the patch.
+- Inactive below 64 players or with advancements on.
+
+1000 bots, one spot, 60 s, 20 TPS, no kicks, 0 wrong positions:
+
+| Where | Off | On | Ticks run in parallel |
+|---|---|---|---|
+| Host (5600G, stock flags), off/on/off/on | 23.6, 22.3 | **17.0, 16.4** | 74-89% |
+| Laptop, one run each | 15.6 | 13.7 | 59-63% (bots float over uneven ground there) |
+
+- "Wrong positions" of exactly 0.2 (host p76, laptop p81) were the bots, not the server: CraftBukkit can drop the first
+  move after a correction (same code in the Paper base). Real clients resend their position every second; the bots now do too.
+- Left on the host with it on: movement packets ~34%, tracker ~13%, natural spawning ~11%, player chunk loader ~5%.
+- Not tested: real clients, plugins, fights with many hurt players, several busy worlds.
