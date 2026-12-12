@@ -48,6 +48,7 @@ public final class HostBench extends JavaPlugin {
             try {
                 int count = Integer.parseInt(a[2]), seconds = Integer.parseInt(a[3]);
                 if (a[0].equals("toggle")) toggle(a[1], count, seconds, a[4], a.length > 5 ? Integer.parseInt(a[5]) : 4, a.length > 6 ? a[6] : "crowd");
+                else if (a[0].equals("joins")) joins(a[1], count, seconds);
                 else if (a[0].equals("threads")) threads(a[1], count, seconds, a[4]);
                 else if (a[0].equals("run")) run(a[1], count, seconds, a.length > 4 ? a[4] : "crowd");
                 else {
@@ -259,6 +260,37 @@ public final class HostBench extends JavaPlugin {
         say(last);
         summary(label, count);
         summary(label + "-jfr", count);
+    }
+
+    /** One bot joins again and again and stays for the given seconds: the longest tick around each join, with a profile of it all. */
+    private void joins(String label, int times, int stay) throws Exception {
+        Path log = DIR.resolve(label + "-bots.log");
+        var recording = new jdk.jfr.Recording(jdk.jfr.Configuration.getConfiguration("profile"));
+        recording.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(1));
+        recording.enable("jdk.CPUTimeSample").with("throttle", "1ms");
+        recording.setDestination(DIR.resolve(label + ".jfr")); recording.start();
+        command("bench label " + label);
+        List<Double> worst = new ArrayList<>();
+        for (int i = 0; i < times; i++) {
+            List<String> cmd = new ArrayList<>();
+            if (Files.isExecutable(Path.of("/usr/bin/taskset"))) cmd.addAll(List.of("/usr/bin/taskset", "-c", BOT_CPUS));
+            cmd.addAll(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx300m", "-XX:+UseSerialGC",
+                "-cp", "bench/bots.jar", "PulseBots", "127.0.0.1", "" + Bukkit.getPort(), "774", "bench/packets.json", "1", "50", "crowd", "" + stay, "bot", "60"));
+            bots = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            for (int t = 0; t < 400 && !botsOnline(); t++) Thread.sleep(25);
+            Thread.sleep(1500); // the last 100 ticks then hold the join and everything it caused
+            long[] ticks = Bukkit.getServer().getTickTimes(); long most = 0; // a ring of the last 100 ticks, so also ticks before the join
+            int now = Bukkit.getCurrentTick(); for (int t = 1; t <= 34; t++) most = Math.max(most, ticks[Math.floorMod(now - t, ticks.length)]);
+            worst.add(most / 1e6);
+            bots.waitFor();
+            for (int t = 0; t < 400 && botsOnline(); t++) Thread.sleep(25);
+            Thread.sleep(500);
+        }
+        recording.stop(); recording.close();
+        command("bench label " + label + "-cooldown");
+        say(label + " longest tick of each join, in order: " + String.join(" ", worst.stream().map(w -> String.format(Locale.ROOT, "%.2f", w)).toList()));
+        Collections.sort(worst);
+        say(String.format(Locale.ROOT, "RESULT %s joins=%d longest tick p50=%.2f p90=%.2f max=%.2f ms", label, times, worst.get(times / 2), worst.get(times * 9 / 10), worst.get(times - 1)));
     }
 
     private void summary(String label, int count) throws IOException {

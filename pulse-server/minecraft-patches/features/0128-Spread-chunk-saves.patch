@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 06:45:45 -0600
+Subject: [PATCH] Spread chunk saves
+
+Chunks that were loaded together came due for saving together, up to 24 in every tick: ticks of 4 to 14 ms five minutes after
+a group of players joined. While ticks rest, only every fourth tick saves now, and only as many chunks as needed to keep up.
+
+Config: performance.chunks.spread-saves
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+index 0fac861886ff64eeece508881029cb6f5df6a3c1..797a1410a80249be10faf00ba9604dcff086fed6 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager.java
+@@ -267,7 +267,17 @@ public final class ChunkHolderManager {
+         final List<NewChunkHolder> reschedule = new ArrayList<>();
+         final long currentTick = this.currentTick;
+         final long maxSaveTime = currentTick - Math.max(1L, PlatformHooks.get().configAutoSaveInterval(this.world));
+-        final int maxToSave = PlatformHooks.get().configMaxAutoSavePerTick(this.world);
++        // Pulse start - Spread chunk saves
++        // Chunks that were loaded together are due together, and then up to 24 of them were saved in every tick: several
++        // milliseconds each. While ticks rest, only every fourth tick saves, and just as many as needed to keep up.
++        int maxToSave = PlatformHooks.get().configMaxAutoSavePerTick(this.world);
++        if (dev.pulsemc.pulse.ConfigManager.spreadChunkSaves && dev.pulsemc.pulse.Turns.canRest()) {
++            if ((net.minecraft.server.MinecraftServer.currentTick & 3) != 1) {
++                return;
++            }
++            maxToSave = (int) Math.min(maxToSave, 1L + 8L * this.autoSaveQueue.size() / Math.max(1L, PlatformHooks.get().configAutoSaveInterval(this.world)));
++        }
++        // Pulse end - Spread chunk saves
+         for (int autoSaved = 0; autoSaved < maxToSave && !this.autoSaveQueue.isEmpty();) {
+             final NewChunkHolder holder = this.autoSaveQueue.first();
+ 
