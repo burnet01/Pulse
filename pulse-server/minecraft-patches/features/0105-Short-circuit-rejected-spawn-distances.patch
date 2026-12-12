@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 01:52:24 -0600
+Subject: [PATCH] Short circuit rejected spawn distances
+
+Nearest-player checks took 5.4% of main thread samples in p85 walk. Stop at the first eligible player inside the exclusion radius. Controlled by performance.entities.short-circuit-spawn-distance.
+
+diff --git a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
+index 1d58e544e541c1eb46a06fd036a0ddd71306ca95..6007043353a4ca39c2eeb21393910ec84109ddaa 100644
+--- a/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
++++ b/ca/spottedleaf/moonrise/common/misc/NearbyPlayers.java
+@@ -187,6 +187,12 @@ public final class NearbyPlayers {
+                     final ServerPlayer player = players[k];
+                     final double distance = player.distanceToSqr(x, y, z);
+                     if (distance < nearest && !player.isSpectator() && (!ignoreCreative || !player.isCreative())) {
++                        // Pulse start - Short circuit rejected spawn distances
++                        // NaturalSpawner rejects every distance through 24 blocks, so the exact minimum is immaterial here.
++                        if (distance <= 576.0 && dev.pulsemc.pulse.ConfigManager.shortCircuitSpawnDistance) {
++                            return distance;
++                        }
++                        // Pulse end - Short circuit rejected spawn distances
+                         nearest = distance;
+                     }
+                 }
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 9f0b86dfeae5c56f6d6fdb976b3d7cca8da58338..28f2f0658dd5d17129a667c982ed70901fedd87a 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -2853,6 +2853,12 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+                     final ServerPlayer player = players[i];
+                     final double distance = player.distanceToSqr(x, y, z);
+                     if (distance < nearest && !player.isSpectator() && (!ignoreCreative || !player.isCreative())) {
++                        // Pulse start - Short circuit rejected spawn distances
++                        // NaturalSpawner rejects every distance through 24 blocks, so the exact minimum is immaterial here.
++                        if (distance <= 576.0 && dev.pulsemc.pulse.ConfigManager.shortCircuitSpawnDistance) {
++                            return distance;
++                        }
++                        // Pulse end - Short circuit rejected spawn distances
+                         nearest = distance;
+                     }
+                 }
