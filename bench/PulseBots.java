@@ -28,6 +28,42 @@ public class PulseBots {
     static final List<Bot> bots = new CopyOnWriteArrayList<>();
     static final Map<String, AtomicInteger> kickReasons = new ConcurrentHashMap<>();
 
+    static final boolean VERIFY = Boolean.getBoolean("verify");
+    static final ConcurrentHashMap<Integer, Bot> byEntity = new ConcurrentHashMap<>();
+    static int[] playIds; // ids the bots react to in the play phase; everything else is skipped in the read buffer
+    static boolean[] wanted = new boolean[512];
+    static int MOVE_POS, MOVE_POS_ROT, POS_SYNC, TELEPORT, LOGIN, KEEP_ALIVE, PING, PLAYER_POS, BATCH_DONE, ADD, REMOVE, KICK, RECONF;
+
+    static void resolvePlayIds() {
+        KEEP_ALIVE = id("play", "clientbound", "keep_alive"); PING = id("play", "clientbound", "ping");
+        PLAYER_POS = id("play", "clientbound", "player_position"); BATCH_DONE = id("play", "clientbound", "chunk_batch_finished");
+        ADD = id("play", "clientbound", "add_entity"); REMOVE = id("play", "clientbound", "remove_entities");
+        KICK = id("play", "clientbound", "disconnect"); RECONF = id("play", "clientbound", "start_configuration");
+        MOVE_POS = id("play", "clientbound", "move_entity_pos"); MOVE_POS_ROT = id("play", "clientbound", "move_entity_pos_rot");
+        POS_SYNC = id("play", "clientbound", "entity_position_sync"); TELEPORT = id("play", "clientbound", "teleport_entity");
+        LOGIN = id("play", "clientbound", "login");
+        for (int i : new int[]{KEEP_ALIVE, PING, PLAYER_POS, BATCH_DONE, ADD, REMOVE, KICK, RECONF}) wanted[i] = true;
+        if (VERIFY) for (int i : new int[]{MOVE_POS, MOVE_POS_ROT, POS_SYNC, TELEPORT, LOGIN}) wanted[i] = true;
+    }
+
+    /** Compares where every bot believes the other bots are with where those bots really are. Run after all stopped moving. */
+    static void verify() {
+        long pairs = 0, bad = 0, missing = 0; double worst = 0; int shown = 0;
+        for (Bot viewer : bots) {
+            if (viewer.closed) continue;
+            missing += Math.max(0, online.get() - 1 - viewer.seen.size());
+            for (Map.Entry<Integer, double[]> e : viewer.seen.entrySet()) {
+                Bot target = byEntity.get(e.getKey());
+                if (target == null || target.closed) continue;
+                double[] p = e.getValue();
+                double d = Math.sqrt((p[0] - target.x) * (p[0] - target.x) + (p[2] - target.z) * (p[2] - target.z));
+                pairs++; worst = Math.max(worst, d);
+                if (d > 0.1) { bad++; if (shown++ < 5) System.out.printf("[verify] %s sees %s off by %.3f%n", viewer.name, target.name, d); }
+            }
+        }
+        System.out.printf("[verify] pairs=%d wrong=%d untracked=%d worst=%.4f%n", pairs, bad, missing, worst);
+    }
+
     static int id(String phase, String dir, String name) {
         Integer v = ids.get(phase + "/" + dir + "/minecraft:" + name);
         if (v == null) throw new IllegalStateException("missing packet " + phase + "/" + dir + "/" + name);
@@ -57,6 +93,7 @@ public class PulseBots {
     public static void main(String[] a) throws Exception {
         host = a[0]; port = Integer.parseInt(a[1]); protocol = Integer.parseInt(a[2]);
         loadIds(Path.of(a[3]));
+        resolvePlayIds();
         Path reg = Path.of(a[3]).resolveSibling("registries.json");
         if (Files.exists(reg)) {
             String r = Files.readString(reg);
@@ -102,6 +139,7 @@ public class PulseBots {
         }
         long end = System.currentTimeMillis() + seconds * 1000L;
         while (System.currentTimeMillis() < end) Thread.sleep(1000);
+        if (VERIFY) { workloadStarted.set(false); Thread.sleep(4000); verify(); }
         for (Bot b : bots) b.close(null);
         System.out.println("[bots] done. kick reasons: " + kickReasons);
         System.exit(0);
@@ -109,7 +147,33 @@ public class PulseBots {
 
     static final class Bot {
         final String name; final int index; final Random rnd;
-        Socket sock; DataInputStream in; OutputStream out;
+        Socket sock; InputStream in; OutputStream out;
+        final byte[] buf = new byte[1 << 16]; int pos, lim; // own read buffer: no per-packet allocation or locking
+        final Map<Integer, double[]> seen = new ConcurrentHashMap<>(); // verify: last known position per entity
+        boolean gotLogin;
+
+        int u8() throws IOException {
+            if (pos == lim) { lim = in.read(buf, 0, buf.length); pos = 0; if (lim <= 0) { lim = 0; throw new EOFException(); } }
+            return buf[pos++] & 0xFF;
+        }
+        int varInt() throws IOException {
+            int v = 0, s = 0, b;
+            do { b = u8(); v |= (b & 0x7F) << s; s += 7; if (s > 35) throw new IOException("varint too big"); } while ((b & 0x80) != 0);
+            return v;
+        }
+        void skip(int n) throws IOException {
+            while (n > lim - pos) { n -= lim - pos; pos = lim; u8(); n--; }
+            pos += n;
+        }
+        byte[] take(int n) throws IOException {
+            byte[] d = new byte[n]; int o = 0;
+            while (o < n) {
+                if (pos == lim) { d[o++] = (byte) u8(); continue; }
+                int c = Math.min(n - o, lim - pos); System.arraycopy(buf, pos, d, o, c); pos += c; o += c;
+            }
+            return d;
+        }
+        static int size(int v) { int n = 1; while ((v & ~0x7F) != 0) { n++; v >>>= 7; } return n; }
         int threshold = -1; volatile String state = "login"; volatile boolean closed;
         double x, y, z; volatile boolean spawned;
         double dirX, dirZ, cx, cz; int ticks;
@@ -123,7 +187,7 @@ public class PulseBots {
                 sock = new Socket();
                 sock.setTcpNoDelay(true);
                 sock.connect(new InetSocketAddress(host, port), 10000);
-                in = new DataInputStream(new BufferedInputStream(sock.getInputStream(), 1 << 16));
+                in = sock.getInputStream();
                 out = new BufferedOutputStream(sock.getOutputStream(), 4096);
                 Buf hs = new Buf(); hs.varInt(protocol).str(host).u16(port).varInt(2);
                 send(id("handshake", "serverbound", "intention"), hs);
@@ -139,37 +203,40 @@ public class PulseBots {
         }
 
         void readPacket() throws IOException {
-            int len = readVarInt(in);
-            bytesIn.addAndGet(len);
-            byte[] data;
+            int len = varInt();
+            received += len;
+            if ((++packets & 1023) == 0) { bytesIn.addAndGet(received); received = 0; }
             if (threshold >= 0) {
-                int[] n = new int[1];
-                int dataLen = peekVarInt(n);
-                int rest = len - n[0];
-                if (dataLen == 0) { data = new byte[rest]; in.readFully(data); }
-                else {
-                    // Only inflate if the packet might be one we care about: we can't know the id without inflating,
-                    // but all packets we need are tiny (< threshold) and thus never compressed, except add_entity bundles.
-                    in.skipNBytes(rest);
+                int dataLen = varInt();
+                len -= size(dataLen);
+                if (dataLen != 0) {
+                    // All packets the bots need are below the threshold, except login (verify mode wants the entity id).
+                    if (!VERIFY || gotLogin || !state.equals("play")) { skip(len); return; }
+                    Inflater inf = new Inflater(); inf.setInput(take(len)); byte[] d = new byte[dataLen];
+                    try { int o = 0; while (o < dataLen) o += inf.inflate(d, o, dataLen - o); } catch (DataFormatException e) { throw new IOException(e); } finally { inf.end(); }
+                    DataInputStream p = new DataInputStream(new ByteArrayInputStream(d));
+                    if (readVarInt(p) == LOGIN) { gotLogin = true; byEntity.put(p.readInt(), this); }
                     return;
                 }
-            } else { data = new byte[len]; in.readFully(data); }
-            handle(new DataInputStream(new ByteArrayInputStream(data)));
+            }
+            if (inPlay) {
+                int pid = varInt();
+                len -= size(pid);
+                if (!wanted[pid]) { skip(len); return; }
+                handle(pid, new DataInputStream(new ByteArrayInputStream(take(len))));
+            } else {
+                DataInputStream p = new DataInputStream(new ByteArrayInputStream(take(len)));
+                handle(readVarInt(p), p);
+            }
         }
+        long received; int packets; boolean inPlay;
 
-        int peekVarInt(int[] bytes) throws IOException {
-            int v = 0, s = 0, b, n = 0;
-            do { b = in.readUnsignedByte(); n++; v |= (b & 0x7F) << s; s += 7; } while ((b & 0x80) != 0);
-            bytes[0] = n; return v;
-        }
-
-        void handle(DataInputStream p) throws IOException {
-            int pid = readVarInt(p);
+        void handle(int pid, DataInputStream p) throws IOException {
             switch (state) {
                 case "login" -> {
                     if (pid == id("login", "clientbound", "login_compression")) threshold = readVarInt(p);
                     else if (pid == id("login", "clientbound", "login_finished")) {
-                        send(id("login", "serverbound", "login_acknowledged"), new Buf()); flush(); state = "configuration";
+                        send(id("login", "serverbound", "login_acknowledged"), new Buf()); flush(); inPlay = false; state = "configuration";
                     } else if (pid == id("login", "clientbound", "login_disconnect")) close("login kick: " + readStr(p));
                 }
                 case "configuration" -> {
@@ -180,15 +247,15 @@ public class PulseBots {
                     } else if (pid == id("configuration", "clientbound", "ping")) {
                         send(id("configuration", "serverbound", "pong"), new Buf().i32(p.readInt())); flush();
                     } else if (pid == id("configuration", "clientbound", "finish_configuration")) {
-                        send(id("configuration", "serverbound", "finish_configuration"), new Buf()); flush(); state = "play";
+                        send(id("configuration", "serverbound", "finish_configuration"), new Buf()); flush(); state = "play"; inPlay = true;
                     } else if (pid == id("configuration", "clientbound", "disconnect")) close("config kick");
                 }
                 case "play" -> {
-                    if (pid == id("play", "clientbound", "keep_alive")) {
+                    if (pid == KEEP_ALIVE) {
                         send(id("play", "serverbound", "keep_alive"), new Buf().i64(p.readLong())); flush();
-                    } else if (pid == id("play", "clientbound", "ping")) {
+                    } else if (pid == PING) {
                         send(id("play", "serverbound", "pong"), new Buf().i32(p.readInt())); flush();
-                    } else if (pid == id("play", "clientbound", "player_position")) {
+                    } else if (pid == PLAYER_POS) {
                         int tp = readVarInt(p);
                         double nx = p.readDouble(), ny = p.readDouble(), nz = p.readDouble();
                         p.readDouble(); p.readDouble(); p.readDouble(); p.readFloat(); p.readFloat();
@@ -202,18 +269,30 @@ public class PulseBots {
                             send(id("play", "serverbound", "player_loaded"), new Buf());
                         }
                         flush();
-                    } else if (pid == id("play", "clientbound", "chunk_batch_finished")) {
+                    } else if (pid == BATCH_DONE) {
                         send(id("play", "serverbound", "chunk_batch_received"), new Buf().f32(20f)); flush();
-                    } else if (pid == id("play", "clientbound", "add_entity")) {
+                    } else if (pid == ADD) {
                         int eid = readVarInt(p); p.readLong(); p.readLong();
                         int type = readVarInt(p);
-                        if (type == playerType()) players.add(eid);
-                    } else if (pid == id("play", "clientbound", "remove_entities")) {
-                        int n = readVarInt(p); for (int i = 0; i < n; i++) players.remove(readVarInt(p));
-                    } else if (pid == id("play", "clientbound", "disconnect")) {
+                        if (type == playerType()) {
+                            players.add(eid);
+                            if (VERIFY) seen.put(eid, new double[]{p.readDouble(), p.readDouble(), p.readDouble()});
+                        }
+                    } else if (pid == REMOVE) {
+                        int n = readVarInt(p); for (int i = 0; i < n; i++) { int e = readVarInt(p); players.remove(e); seen.remove(e); }
+                    } else if (pid == MOVE_POS || pid == MOVE_POS_ROT) {
+                        double[] e = seen.get(readVarInt(p));
+                        // Same as the client's VecDeltaCodec.
+                        if (e != null) for (int i = 0; i < 3; i++) { short d = p.readShort(); if (d != 0) e[i] = (Math.round(e[i] * 4096.0) + d) / 4096.0; }
+                    } else if (pid == POS_SYNC || pid == TELEPORT) {
+                        double[] e = seen.get(readVarInt(p));
+                        if (e != null) for (int i = 0; i < 3; i++) e[i] = p.readDouble();
+                    } else if (pid == LOGIN) {
+                        gotLogin = true; byEntity.put(p.readInt(), this);
+                    } else if (pid == KICK) {
                         close("kicked");
-                    } else if (pid == id("play", "clientbound", "start_configuration")) {
-                        send(id("play", "serverbound", "configuration_acknowledged"), new Buf()); flush(); state = "configuration";
+                    } else if (pid == RECONF) {
+                        send(id("play", "serverbound", "configuration_acknowledged"), new Buf()); flush(); inPlay = false; state = "configuration";
                     }
                 }
             }
