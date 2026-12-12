@@ -228,16 +228,24 @@ public final class HostBench extends JavaPlugin {
     private void run(String label, int count, int seconds, String mode) throws Exception {
         Path log = DIR.resolve(label + "-bots.log");
         if (join(label, count, seconds + 35, mode, log) == null) return;
-        command("bench label " + label);
+        // First half without a profiler, second half (<label>-jfr) with one: starting and stopping JFR stops the server
+        // for 60 to 90 ms, and sampling every millisecond slows the ticks it looks at.
+        int plain = seconds / 2, profiled = seconds - plain;
+        long[] x = cpu();
+        command("bench label " + label); Thread.sleep(plain * 1000L);
+        command("bench label " + label + "-settle");
         var recording = new jdk.jfr.Recording(jdk.jfr.Configuration.getConfiguration("profile"));
         recording.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(1)); // ticks are far shorter than the default 10 ms
         recording.enable("jdk.CPUTimeSample").with("throttle", "1ms");
-        recording.setDestination(DIR.resolve(label + ".jfr")); recording.setDuration(Duration.ofSeconds(seconds)); recording.start();
-        long[] x = cpu(); Thread.sleep(seconds * 1000L); long[] y = cpu();
+        recording.setDestination(DIR.resolve(label + ".jfr")); recording.start();
+        Thread.sleep(1000);
+        command("bench label " + label + "-jfr"); Thread.sleep(profiled * 1000L);
+        command("bench label " + label + "-cooldown"); Thread.sleep(1000);
+        recording.stop(); recording.close();
+        long[] y = cpu();
         say(String.format(Locale.ROOT, "%s: machine busy %.0f%%, this server used %.1f cores, heap %d of %d MB committed", label,
             100 - 100.0 * (y[1] - x[1]) / (y[0] - x[0]), (y[2] - x[2]) / 100.0 / seconds,
             (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576, Runtime.getRuntime().totalMemory() / 1048576));
-        command("bench label " + label + "-cooldown");
         bots.waitFor();
         long left = System.currentTimeMillis(), worst = 0; // the mass quit: how long until everyone is gone, and the longest tick
         while (botsOnline() && System.currentTimeMillis() - left < 60_000) {
@@ -250,6 +258,7 @@ public final class HostBench extends JavaPlugin {
         for (String l : Files.readAllLines(log)) { if (l.contains("online=" + count + " ")) last = l; if (l.contains("[verify]") || l.contains("done.")) say(l); }
         say(last);
         summary(label, count);
+        summary(label + "-jfr", count);
     }
 
     private void summary(String label, int count) throws IOException {

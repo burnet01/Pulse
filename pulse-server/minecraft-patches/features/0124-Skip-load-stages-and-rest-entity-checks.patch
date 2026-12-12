@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 05:41:49 -0600
+Subject: [PATCH] Skip load stages and rest entity checks
+
+A player that crossed a chunk border went through every stage of chunk loading (a ticket, waiting for the load, another
+ticket, waiting for the generation) even for chunks that other players keep loaded, with a ticket update for each. These
+chunks now get their final ticket right away and are ready to be sent in the same pass.
+
+With performance.rest-ticks, entity activation is checked every fourth tick for the four ticks that follow, and a player
+that rests in this tick skips the entity part of its tick as well.
+
+Config: performance.skip-idle-chunk-loaders, performance.rest-ticks
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+index 15ff5c2755c1e6e9d25d0047c2c8601689d60d67..ce9cb07656179564103477d0a0a82134d810accb 100644
+--- a/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
++++ b/ca/spottedleaf/moonrise/patches/chunk_system/player/RegionizedPlayerChunkLoader.java
+@@ -847,6 +847,20 @@ public final class RegionizedPlayerChunkLoader {
+                 final LongArrayList chunks = new LongArrayList(maxLoadsThisTick);
+                 for (int i = 0; i < maxLoadsThisTick; ++i) {
+                     final long chunk = this.loadQueue.dequeueLong();
++                    // Pulse start - Skip the load stages of chunks in memory
++                    // Another player (or anything else) keeps this chunk fully loaded, so there is nothing to wait for: take the
++                    // ticket it would end up with right away. The ticket counts before the next unload, at the end of this method.
++                    if (this.pulse$tickets != null && dev.pulsemc.pulse.ConfigManager.skipIdleChunkLoaders
++                        && ((ChunkSystemLevel)this.world).moonrise$getFullChunkIfLoaded(CoordinateUtils.getChunkX(chunk), CoordinateUtils.getChunkZ(chunk)) != null) {
++                        final byte pulsePrev = this.chunkTicketStage.put(chunk, CHUNK_TICKET_STAGE_GENERATING);
++                        if (pulsePrev != CHUNK_TICKET_STAGE_NONE) {
++                            throw new IllegalStateException("Previous state should be " + CHUNK_TICKET_STAGE_NONE + ", not " + pulsePrev);
++                        }
++                        this.pulse$tickets.pulse$addTicket(chunk, GENERATED_TICKET_LEVEL);
++                        this.generatingQueue.enqueue(chunk);
++                        continue;
++                    }
++                    // Pulse end - Skip the load stages of chunks in memory
+                     final byte prev = this.chunkTicketStage.put(chunk, CHUNK_TICKET_STAGE_LOADING);
+                     if (prev != CHUNK_TICKET_STAGE_NONE) {
+                         throw new IllegalStateException("Previous state should be " + CHUNK_TICKET_STAGE_NONE + ", not " + prev);
+@@ -861,6 +875,7 @@ public final class RegionizedPlayerChunkLoader {
+                     this.loadingQueue.enqueue(chunk);
+                 }
+ 
++                if (!chunks.isEmpty()) { // Pulse - Skip the load stages of chunks in memory
+                 // here we need to flush tickets, as scheduleChunkLoad requires tickets to be propagated with addTicket = false
+                 this.flushDelayedTicketOps();
+                 // we only need to call scheduleChunkLoad because the loaded ticket level is not enough to start the chunk
+@@ -874,7 +889,7 @@ public final class RegionizedPlayerChunkLoader {
+                     return;
+                 }
+ 
+-                for (int i = 0; i < maxLoadsThisTick; ++i) {
++                for (int i = 0; i < chunks.size(); ++i) { // Pulse - Skip the load stages of chunks in memory
+                     final long queuedLoadChunk = chunks.getLong(i);
+                     final int queuedChunkX = CoordinateUtils.getChunkX(queuedLoadChunk);
+                     final int queuedChunkZ = CoordinateUtils.getChunkZ(queuedLoadChunk);
+@@ -885,6 +900,7 @@ public final class RegionizedPlayerChunkLoader {
+                         return;
+                     }
+                 }
++                } // Pulse - Skip the load stages of chunks in memory
+             }
+ 
+             // try to progress chunk generations
+diff --git a/io/papermc/paper/entity/activation/ActivationRange.java b/io/papermc/paper/entity/activation/ActivationRange.java
+index 44aff5d4665d9ef0d8ea124214ec4b56bd5dc031..ff80c0c66d98da9a42df8cc096b96b2104d78391 100644
+--- a/io/papermc/paper/entity/activation/ActivationRange.java
++++ b/io/papermc/paper/entity/activation/ActivationRange.java
+@@ -201,6 +201,17 @@ public final class ActivationRange {
+         for (final Player player : world.players()) {
+             player.activatedTick = now;
+         }
++        // Pulse start - Rest activation checks: every fourth tick, for the four ticks that follow
++        final int until;
++        if (dev.pulsemc.pulse.Turns.canRest()) {
++            if ((now & 3) != 1) {
++                return;
++            }
++            until = now + 3;
++        } else {
++            until = now;
++        }
++        // Pulse end - Rest activation checks
+         final double height = world.getHeight();
+         final boolean tickMarkers = world.paperConfig().entities.markers.tick;
+         final boolean dab = dev.pulsemc.pulse.ConfigManager.dabEnabled;
+@@ -249,7 +260,7 @@ public final class ActivationRange {
+                     continue;
+                 }
+                 if (needsActivation && (entity.defaultActivationState || pulse$intersects(playerBox, typeRange, height, box))) {
+-                    entity.activatedTick = now;
++                    entity.activatedTick = until; // Pulse - Rest activation checks
+                     needsActivation = false;
+                 }
+                 if (doDab) {
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 176f0c582a2d35e3d6d1196cbab61f5401676199..207c5c496cb5a2adf57ebac9d7f8e5ad2fb1a151 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -881,6 +881,7 @@ public class ServerLevel extends Level implements ServerEntityGetter, WorldGenLe
+                                     return;
+                                 }
+                                 // Pulse end - Sleeping entities
++                                if (entity instanceof ServerPlayer player && player.pulse$restEntityTick()) return; // Pulse - Rest player ticks
+                                 profilerFiller.push("checkDespawn");
+                                 entity.checkDespawn();
+                                 profilerFiller.pop();
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 116eca4b9378bbaf761aa85ced32f2602a4854d7..9401048ae030f6523aa22989841ffbf9b7c9404f 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -1082,6 +1082,19 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         return true;
+     }
+ 
++    /** The same for the entity part of the tick, which comes first. It only counts: groupTurns puts tickCount right afterwards. */
++    public final boolean pulse$restEntityTick() {
++        if (this.pulse$restTick != MinecraftServer.currentTick || (MinecraftServer.currentTick & 1) == 0 || this.invulnerableTime > 0
++            || this.containerMenu != this.inventoryMenu || this.getInventory().getTimesChanged() != this.pulse$sentInventory
++            || this.isPassenger() || this.isVehicle() || !this.valid) {
++            return false;
++        }
++        this.gameMode.tick();
++        this.wardenSpawnTracker.tick();
++        ++this.totalEntityAge;
++        return true;
++    }
++
+     @Override
+     public final void pulse$payTick() {
+         if (this.pulse$owesTick) {
