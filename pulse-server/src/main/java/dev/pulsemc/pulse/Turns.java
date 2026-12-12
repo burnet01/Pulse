@@ -31,9 +31,9 @@ public final class Turns {
         return canRest() ? 39 - 4 * (turn & 7) : turn % 40;
     }
 
-    /** The same for something an entity does every 80 ticks. */
-    public static int rareTurn(final int id) {
-        return ConfigManager.groupTurns ? 79 - 4 * (id % 20) : id;
+    /** The same for something an entity does once per interval: spread over its quiet ticks. */
+    public static int rareTurn(final int id, final int interval) {
+        return ConfigManager.groupTurns ? interval - 1 - 4 * (id % Math.max(1, interval / 4)) : id;
     }
 
     /** The clock for spawning turns (multiples of 4 and 20). */
