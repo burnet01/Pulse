@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: burnet01 <ddalin01@gmail.com>
+Date: Sat, 12 Dec 2026 06:00:03 -0600
+Subject: [PATCH] Spread heavy turns
+
+With group turns, everybody took their rare but heavy turns in the same tick: one tick in 40 held every player's full
+tick and the minecarts and took ten times as long as the others, and another one held the random ticks of all chunks.
+
+These turns are now split into small groups on ticks on which nothing else is due: full player ticks in eight groups,
+minecarts in twenty, random ticks in groups of 64 chunks, and mobs are recounted on a tick of their own. Spawning turns
+follow the server's tick number instead of the game time, so that they stay off the ticks of the tracker and the chunk loader.
+
+Config: performance.group-turns, performance.rest-ticks
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/net/minecraft/server/level/ChunkMap.java b/net/minecraft/server/level/ChunkMap.java
+index d36dfc925dd56b7206150e0d72f175cdd8da718e..e66500671f494b46ccb9d15b32162914a08d9335 100644
+--- a/net/minecraft/server/level/ChunkMap.java
++++ b/net/minecraft/server/level/ChunkMap.java
+@@ -778,7 +778,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+     boolean pulse$noSpawnTurn() { // Pulse - Rest ticks
+         final int interval = dev.pulsemc.pulse.ConfigManager.spawnChunkInterval;
+         final long time = this.level.getGameTime();
+-        if (interval <= 1 || time % interval == 0L || !dev.pulsemc.pulse.ConfigManager.spawnBackoff || !dev.pulsemc.pulse.Turns.canRest() || this.level.isThundering()) {
++        if (interval <= 1 || dev.pulsemc.pulse.Turns.spawnClock(time) % interval == 0L || !dev.pulsemc.pulse.ConfigManager.spawnBackoff || !dev.pulsemc.pulse.Turns.canRest() || this.level.isThundering()) {
+             return false;
+         }
+         final int chunks = ((ca.spottedleaf.moonrise.patches.chunk_tick_iteration.ChunkTickServerLevel)this.level).moonrise$getPlayerTickingChunks().size();
+@@ -808,7 +808,7 @@ public class ChunkMap extends SimpleRegionStorage implements ChunkHolder.PlayerP
+         int count = 0;
+         // Pulse start - Group turns
+         final int groups = all ? 1 : dev.pulsemc.pulse.Turns.chunkGroups(size, stride);
+-        final int group = all ? 0 : dev.pulsemc.pulse.Turns.chunkGroup(Math.floorMod((int) this.level.getGameTime(), stride), groups, stride);
++        final int group = all ? 0 : dev.pulsemc.pulse.Turns.chunkGroup((int) Math.floorMod(dev.pulsemc.pulse.Turns.spawnClock(this.level.getGameTime()), (long) stride), groups, stride);
+         for (int i = group < 0 ? size : group; i < size; i += groups) {
+         // Pulse end - Group turns
+             if (!all && wait[i] > 0) {
+diff --git a/net/minecraft/server/level/ServerChunkCache.java b/net/minecraft/server/level/ServerChunkCache.java
+index ffb10ede48099e2343aba02d3a51e3e6b3aba67a..2177b6cd5a2f4ac642a6d24851bddaa6d02c152e 100644
+--- a/net/minecraft/server/level/ServerChunkCache.java
++++ b/net/minecraft/server/level/ServerChunkCache.java
+@@ -180,7 +180,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             final long now = world.getGameTime();
+             int visited = 0;
+             // Pulse start - Group turns
+-            final int groups = dev.pulsemc.pulse.Turns.chunkGroups(size, batch);
++            final int groups = dev.pulsemc.pulse.Turns.randomTickGroups(size, batch); // Pulse - Spread heavy turns
+             final int group = dev.pulsemc.pulse.Turns.chunkGroup((int) Math.floorMod(now + Math.floorDiv(now, (long) batch), (long) batch), groups, batch);
+             for (int i = group < 0 ? size : group; i < size; i += groups) {
+             // Pulse end - Group turns
+@@ -602,7 +602,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+     private void tickChunks(ProfilerFiller profiler, long timeInhabited) {
+         profiler.push("naturalSpawnCount");
+         // Pulse start - Rest ticks
+-        if (this.lastSpawnState != null && this.level.getGameTime() % Math.max(1, dev.pulsemc.pulse.ConfigManager.spawnStateInterval) != 0 && this.chunkMap.pulse$noSpawnTurn()) {
++        if (this.lastSpawnState != null && dev.pulsemc.pulse.Turns.spawnStateClock(this.level.getGameTime()) % Math.max(1, dev.pulsemc.pulse.ConfigManager.spawnStateInterval) != 0 && this.chunkMap.pulse$noSpawnTurn()) {
+             profiler.popPush("tickTickingChunks");
+             this.iterateTickingChunksFaster();
+             if (this.level.getGameRules().get(GameRules.SPAWN_MOBS) && !this.level.players().isEmpty()) {
+@@ -621,7 +621,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+         // largest fixed cost of spawning. Spawns made in between are still added to the reused state and to the
+         // per-player backoff counts, so reuse can only make spawning slightly more conservative, never exceed caps.
+         final int pulseStateInterval = dev.pulsemc.pulse.ConfigManager.spawnStateInterval;
+-        if (pulseStateInterval > 1 && this.lastSpawnState != null && this.level.getGameTime() % pulseStateInterval != 0) {
++        if (pulseStateInterval > 1 && this.lastSpawnState != null && dev.pulsemc.pulse.Turns.spawnStateClock(this.level.getGameTime()) % pulseStateInterval != 0) {
+             spawnState = this.lastSpawnState;
+         } else
+         // Pulse end - Reuse natural spawn state
+@@ -653,7 +653,7 @@ public class ServerChunkCache extends ChunkSource implements ca.spottedleaf.moon
+             // Paper start - PlayerNaturallySpawnCreaturesEvent
+             final boolean pulse$heard = com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent.getHandlerList().getRegisteredListeners().length != 0; // Pulse - Reuse unheard spawn events
+             for (ServerPlayer entityPlayer : this.level.players()) {
+-                if (!pulse$heard && this.level.getGameTime() % 20L != 0L && entityPlayer.playerNaturallySpawnedEvent != null && !entityPlayer.playerNaturallySpawnedEvent.isCancelled()) continue; // Pulse - Batched chunk ticks: the view distance rarely changes
++                if (!pulse$heard && dev.pulsemc.pulse.Turns.spawnClock(this.level.getGameTime()) % 20L != 0L && entityPlayer.playerNaturallySpawnedEvent != null && !entityPlayer.playerNaturallySpawnedEvent.isCancelled()) continue; // Pulse - Batched chunk ticks: the view distance rarely changes
+                 int chunkRange = Math.min(level.spigotConfig.mobSpawnRange, entityPlayer.getBukkitEntity().getViewDistance());
+                 chunkRange = Math.min(chunkRange, 8);
+                 // Pulse start - Reuse unheard spawn events
+diff --git a/net/minecraft/server/level/ServerPlayer.java b/net/minecraft/server/level/ServerPlayer.java
+index 9401048ae030f6523aa22989841ffbf9b7c9404f..c8fb5dba1c0e2ec881418c9e9eade60bdfb480c9 100644
+--- a/net/minecraft/server/level/ServerPlayer.java
++++ b/net/minecraft/server/level/ServerPlayer.java
+@@ -730,7 +730,7 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         // CraftBukkit end
+         // Pulse start - Group turns: much of a player's tick runs on multiples of 10 and 20 of this counter
+         if (dev.pulsemc.pulse.ConfigManager.groupTurns) {
+-            this.tickCount += Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.player(this.getId()) - this.tickCount, 40);
++            this.tickCount += Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.fullTick(this.pulse$turn) - this.tickCount, 40); // Pulse - Spread heavy turns
+         }
+         // Pulse end - Group turns
+         this.connection.tickClientLoadTimeout();
+@@ -959,6 +959,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+     // nothing is going on. After such a tick, the next few only advance the timers, as long as a handful of cheap checks
+     // still say so. Anything that does happen (damage, an effect, a menu, another item in hand, sneaking, entering
+     // water, touching a block that does something, ...) ends that at once, with a full tick in the same tick.
++    private static int pulse$turns; // Pulse - Spread heavy turns: in the order of joining, so that the groups are even
++    private final int pulse$turn = pulse$turns++ & Integer.MAX_VALUE;
+     private boolean pulse$light;
+     private int pulse$stillFor;
+     private double pulse$lightX, pulse$lightY, pulse$lightZ;
+@@ -1061,7 +1063,8 @@ public class ServerPlayer extends Player implements ca.spottedleaf.moonrise.patc
+         if (!fed) this.foodData.tick(this);
+         this.pulse$pickupScan();
+         // Pulse start - Rest player ticks: the next tick may be skipped if nothing wakes the player
+-        if (fed && this.hurtTime <= 0 && !this.swinging && dev.pulsemc.pulse.Turns.canRest()) {
++        if (fed && this.hurtTime <= 0 && !this.swinging && dev.pulsemc.pulse.Turns.canRest()
++            && (this.tickCount + 1) % dev.pulsemc.pulse.ConfigManager.lightTicksIdle != 0 && (this.tickCount + 1) % dev.pulsemc.pulse.ConfigManager.lightTicksMoving != 0) { // Pulse - Spread heavy turns: never skip the full tick
+             this.pulse$restTick = MinecraftServer.currentTick + 1;
+         }
+         // Pulse end - Rest player ticks
+diff --git a/net/minecraft/world/entity/player/Player.java b/net/minecraft/world/entity/player/Player.java
+index c2511bdca2759887bd51b1bb421d0de9e389cf86..f029b377df1cf52438543c2fa4f79fa9d129c25f 100644
+--- a/net/minecraft/world/entity/player/Player.java
++++ b/net/minecraft/world/entity/player/Player.java
+@@ -552,7 +552,7 @@ public abstract class Player extends Avatar implements ContainerUser {
+         // Pulse - Staggered pickup scans: the touch scan (items, xp, arrows) queried every entity around every player
+         // every tick; in crowds that is mostly other players. Scan every N ticks, staggered per player.
+         final int pulsePickup = dev.pulsemc.pulse.ConfigManager.pickupInterval;
+-        if (this.getHealth() > 0.0F && !this.isSpectator() && (pulsePickup <= 1 || (dev.pulsemc.pulse.ConfigManager.groupTurns ? this.tickCount : this.tickCount + this.getId()) % pulsePickup == 0)) {
++        if (this.getHealth() > 0.0F && !this.isSpectator() && (pulsePickup <= 1 || (dev.pulsemc.pulse.ConfigManager.groupTurns ? net.minecraft.server.MinecraftServer.currentTick : this.tickCount + this.getId()) % pulsePickup == 0)) {
+             AABB aabb;
+             if (this.isPassenger() && !this.getVehicle().isRemoved()) {
+                 aabb = this.getBoundingBox().minmax(this.getVehicle().getBoundingBox()).inflate(1.0, 0.0, 1.0);
+diff --git a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+index 20016b4eda27b5133669a5e2a03344f0f8438995..e2d6b13b98d7668cbcb11ab66e153045ad0c2692 100644
+--- a/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
++++ b/net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java
+@@ -351,7 +351,7 @@ public abstract class AbstractMinecart extends VehicleEntity {
+         this.pulse$restYaw = yaw;
+         if (motion.x != 0.0 || motion.z != 0.0) this.setDeltaMovement(0.0, motion.y, 0.0); // drag never quite gets it to zero
+         this.pulse$restMotion = this.getDeltaMovement();
+-        this.pulse$restTicks = 79 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.entity(this.getId()), 80); // Pulse - Group turns
++        this.pulse$restTicks = 79 - Math.floorMod(net.minecraft.server.MinecraftServer.currentTick + dev.pulsemc.pulse.Turns.rareTurn(this.getId()), 80); // Pulse - Spread heavy turns
+     }
+     // Pulse end - Resting minecarts
+ 
