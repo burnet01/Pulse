@@ -79,6 +79,7 @@ public class ConfigManager {
     // Performance - Players
     public static boolean batchTimeStats = true;
     public static int idlePlayerInterval = 4;
+    public static boolean localIdleContacts = true;
     public static boolean cheapEntityChecks = true;
     public static boolean tntMerge = true;
     public static boolean skipZeroMovement = true;
@@ -480,6 +481,9 @@ public class ConfigManager {
                     .validateType(Boolean.class)
                     .get();
             cheapEntityChecks = new Setting<>(config, "performance.entities.cheap-checks", true)
+                    .validateType(Boolean.class)
+                    .get();
+            localIdleContacts = new Setting<>(config, "performance.players.local-idle-contacts", true)
                     .validateType(Boolean.class)
                     .get();
             idlePlayerInterval = new Setting<>(config, "performance.players.idle-check-interval", 4)
@@ -996,6 +1000,8 @@ public class ConfigManager {
                 # portals, fire, berry bushes, cobwebs, plates, magma, liquids...), run block-effect and entity-push
                 # checks once every this many ticks instead of every tick. 1 = vanilla.
                 idle-check-interval: 4
+                # Reuse a single loaded chunk for idle hitbox and support checks on level ground.
+                local-idle-contacts: true
             
               # Player login.
               login:
